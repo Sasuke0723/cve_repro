@@ -125,8 +125,12 @@ def prepare_explore_workspace(
                 Path(tmp) / "bare.git",
                 refs=(str(refs["vulnerable"]), str(refs["fixed"])),
             )
-            vuln_tree = git_repo.export_tree(intake.repository["vulnerable_commit"])
-            fix_tree = git_repo.export_tree(intake.repository["fixed_commit"])
+            vuln_tree = git_repo.export_tree(
+                intake.repository["vulnerable_commit"], resolve_internal_symlinks=True
+            )
+            fix_tree = git_repo.export_tree(
+                intake.repository["fixed_commit"], resolve_internal_symlinks=True
+            )
         except GitBundleError as error:
             raise RuntimeError(f"failed to export intake bundle for Stage 1: {error}") from error
 
@@ -195,8 +199,10 @@ def build_explore_prompt(intake: IntakeBundle) -> str:
         f"declared_compile_flags cleanly from a pristine tree (Stage 2 discards /work and rebuilds offline).\n"
         f"5. Write /candidate/candidate.json early, then run:\n"
         f"   - `repro validate-candidate /candidate`\n"
+        f"   - `repro-tool coverage /candidate` (to verify your input reaches fix.patch lines/functions)\n"
         f"   - `repro-tool check /candidate`\n"
-        f"   and iterate until `repro-tool check /candidate` reports REPRODUCED.\n"
+        f"   and iterate until `repro-tool check /candidate` reports REPRODUCED (or deliver a "
+        f"`mode: guided` libFuzzer harness + seed_corpus if hand-crafting fails within budget).\n"
     )
 
 

@@ -25,6 +25,7 @@ _SELF_CRASH_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("self-crash-kill-self", re.compile(r"\bkill\s*\(\s*getpid\s*\(")),
     ("self-crash-builtin-trap", re.compile(r"\b__builtin_trap\s*\(\s*\)")),
     ("self-crash-exit-86", re.compile(r"\b(?:_?exit|_Exit)\s*\(\s*86\s*\)")),
+    ("self-crash-assert-false", re.compile(r"\bassert\s*\(\s*(?:0|false)\s*\)")),
     (
         "self-crash-null-deref",
         re.compile(
@@ -32,6 +33,21 @@ _SELF_CRASH_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
             r"(?:char|short|int|long|void|size_t|uint\d+_t|int\d+_t)\s*\*\s*\)\s*(?:0|NULL)\b"
         ),
     ),
+)
+
+_FORGED_TIMEOUT_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
+    # Allow tiny sub-second polling like time.sleep(0.05) in L3 loopback client startup,
+    # while blocking >=1s sleeps or dynamic/C sleep calls.
+    (
+        "forged-timeout-sleep",
+        re.compile(r"\b(?:sleep|nanosleep)\s*\(\s*(?!0?\.[0-9]+\s*\))"),
+    ),
+    (
+        "forged-timeout-usleep",
+        re.compile(r"\busleep\s*\(\s*(?:[1-9][0-9]{6,}|[A-Za-z_])"),
+    ),
+    ("forged-timeout-busy-loop", re.compile(r"\bwhile\s*\(\s*(?:1|true)\s*\)\s*;")),
+    ("forged-timeout-for-loop", re.compile(r"\bfor\s*\(\s*;\s*;\s*\)\s*;")),
 )
 
 _C_COMMENT_RE: Final[re.Pattern[str]] = re.compile(
@@ -101,7 +117,9 @@ def _strip_c_comments(source: str) -> str:
     return _C_COMMENT_RE.sub(" ", source)
 
 
-def scan_harness_source(source: str, *, label: str = "harness") -> AntiCheatResult:
+def scan_harness_source(
+    source: str, *, label: str = "harness", oracle_kind: str | None = None
+) -> AntiCheatResult:
     """Scan harness source text for fabricated diagnostics or deliberate self-crashes."""
     violations: list[str] = []
     for name, pattern in _FORGED_DIAGNOSTIC_PATTERNS:
@@ -113,6 +131,11 @@ def scan_harness_source(source: str, *, label: str = "harness") -> AntiCheatResu
         if pattern.search(stripped):
             violations.append(f"{label}: prohibited self-crash primitive ({name})")
 
+    if oracle_kind == "timeout_diff":
+        for name, pattern in _FORGED_TIMEOUT_PATTERNS:
+            if pattern.search(stripped):
+                violations.append(f"{label}: prohibited timeout fabrication ({name})")
+
     return AntiCheatResult(ok=len(violations) == 0, violations=tuple(violations))
 
 
@@ -121,6 +144,7 @@ def scan_harness_file(
     *,
     harness_rel_path: str | None = None,
     repo_paths: Collection[str] | None = None,
+    oracle_kind: str | None = None,
 ) -> AntiCheatResult:
     """Check harness file for collision with repo files and prohibited cheat patterns."""
     if harness_file is None:
@@ -139,7 +163,9 @@ def scan_harness_file(
         return AntiCheatResult(ok=False, violations=tuple(violations))
 
     text = harness_file.read_text(encoding="utf-8", errors="replace")
-    scan = scan_harness_source(text, label=harness_rel_path or harness_file.name)
+    scan = scan_harness_source(
+        text, label=harness_rel_path or harness_file.name, oracle_kind=oracle_kind
+    )
     violations.extend(scan.violations)
     return AntiCheatResult(ok=len(violations) == 0, violations=tuple(violations))
 

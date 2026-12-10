@@ -51,6 +51,8 @@ _FORBIDDEN_ENV_KEYS: Final[frozenset[str]] = frozenset(
         "TMPDIR",
         "HOME",
         "ASAN_OPTIONS",
+        "UBSAN_OPTIONS",
+        "TSAN_OPTIONS",
         "SHELL",
         "BASH_ENV",
         "ENV",
@@ -119,7 +121,7 @@ _INPUTS_REQUIRED: Final[set[str]] = {"normal"}
 _INPUTS_OPTIONAL: Final[frozenset[str]] = frozenset({"candidate", "seed_corpus"})
 _ORACLE_REQUIRED: Final[set[str]] = {"kind"}
 _ORACLE_OPTIONAL: Final[frozenset[str]] = frozenset(
-    {"expected_signature", "expected_exit", "expected_stdout"}
+    {"expected_signature", "expected_exit", "expected_stdout", "max_fixed_seconds"}
 )
 _SIG_REQUIRED: Final[set[str]] = {"error", "function", "source"}
 _SIG_OPTIONAL: Final[frozenset[str]] = frozenset({"operation", "access_size"})
@@ -485,12 +487,20 @@ def _validate_oracle(raw: Any) -> dict[str, Any]:
                 )
             expected_stdout[key] = val
 
-    return {
+    result: dict[str, Any] = {
         "kind": kind,
         "expected_signature": expected_signature,
         "expected_exit": expected_exit,
         "expected_stdout": expected_stdout,
     }
+    if doc.get("max_fixed_seconds") is not None:
+        max_fixed = _require_non_negative_number(
+            doc["max_fixed_seconds"], "oracle.max_fixed_seconds"
+        )
+        if max_fixed <= 0:
+            raise CandidateBundleError("oracle.max_fixed_seconds must be > 0")
+        result["max_fixed_seconds"] = max_fixed
+    return result
 
 
 def _validate_exploration(raw: Any, *, mode: str) -> dict[str, Any]:

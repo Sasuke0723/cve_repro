@@ -219,30 +219,30 @@ Stage 2 所有构建、fuzz 与回放容器必须强制以下参数（且退出�
 
 ---
 
-### Phase 2：补齐真实 C/C++ CVE 复现的 5 大核心能力（1.5–2 周）
+### Phase 2：补齐真实 C/C++ CVE 复现的 5 大核心能力（代码与 Docker 集成测试已完成）
 **目标**：从“能跑 1 个案例”升级到“能批量啃真实复杂开源 C/C++ 项目”。
 
-- [ ] **① 双阶段依赖镜像缓存与老代码构建支持**：
-  - 实现 §5.2 的 `apt_packages` 本地镜像层缓存（按清单哈希复用，执行期彻底断网）；
-  - 完善基础镜像工具链与老项目编译器兼容 flags 建议（如 `-Wno-error`、`-std=...`），支持参考 OSS-Fuzz / ARVO 社区构建配方。
-- [ ] **② 分级执行入口（`L1 > L2 > L3` 优先复用）**：
-  - `L1`：直接复用项目自带 CLI 工具或 `fuzz/` target（通过 `entry.command_template` 运行）；
+- [x] **① 双阶段依赖镜像缓存与老代码构建支持**：
+  - 实现 §5.2 的 `apt_packages` 本地镜像层缓存（`ensure_dependency_image`，按清单哈希复用，执行期彻底断网），并通过真实 Docker 集成测试；
+  - 完善老项目编译器兼容 flags 建议（`-Wno-error`、`-std=gnu99`、OSS-Fuzz / ARVO 配方指引），并支持 `git_bundle.export_tree(..., resolve_internal_symlinks=True)` 安全物化仓库内部相对软链接（仍 fail-closed 拦截越界/绝对软链接）。
+- [x] **② 分级执行入口（`L1 > L2 > L3` 优先复用）**：
+  - `L1`：直接复用项目自带 CLI 工具或 `fuzz/` target（通过 `entry.command_template` 的 `{binary}`/`{input}` 运行）；
   - `L2`：Claude Code 基于头文件与 `tests/` 初始化样例起草最小 C/C++ harness；
-  - `L3`：单容器本地回环 C/S 模式（支持网络服务类 CVE，Stage 2 容器对外仍 `--network none`）。
-- [ ] **③ 插件化差分 Oracle + 完备反作弊**：
+  - `L3`：单容器本地回环 C/S 模式（支持 `{harness}` 占位符，Stage 2 对外仍 `--network none`、容器内 `127.0.0.1` 回环通信，并通过真实 Docker 集成测试）。
+- [x] **③ 插件化差分 Oracle + 完备反作弊**：
   - 在 `verify/oracles.py` 补全 `ubsan`、`tsan`、`crash`（SIGSEGV/SIGABRT/Assertion）、`timeout_diff`（DoS 差分）；
-  - 为每类 Oracle 补充对应的栈归因与防作弊单测。
-- [ ] **④ `llvm-cov` 路径到达探针 + 断网 libFuzzer 接力**：
-  - 实现 `verify/coverage.py` 与 `repro-tool coverage`：检测输入是否到达 `fix.patch` 改动函数及卡在哪一行分支，输出紧凑 JSON 供 Claude Code 迭代 Python 种子生成器；
-  - 实现 `verify/fuzz.py`：支持 `mode=guided` 提案，在 Stage 2 断网容器中跑受控时长的 libFuzzer，拿到 `crash_seed` 后自动固化并进入统一六次回放认证。
-- [ ] **⑤ 仅输入 CVE ID 的自动解析（`repro intake --cve CVE-XXXX-YYYY`）**：
-  - 按 **OSV.dev → GHSA → CVEListV5 / NVD** 优先级自动解析 `repo_url` 与 `fix_commit`（无直链时支持从 GitHub PR / Issue / Release Tag 回溯映射，默认 `vulnerable = fix^`）；
-  - 加入基础 SSRF 防护（仅 HTTPS、拒绝私网/回环/元数据地址、限制重定向跳数与响应体大小）；
-  - **fail-closed 兜底**：公告缺确切 commit 或存在多仓库/多提交歧义时停下并输出候选列表，支持 `--repo` / `--fix-commit` / `--vuln-commit` 手动覆盖确认。
+  - 补全对应反作弊校验（禁用 `UBSAN_OPTIONS`/`TSAN_OPTIONS`、拦截伪造 `sleep`/`assert(0)`/`while(1);`）及单元与真实 Docker 集成测试。
+- [x] **④ `llvm-cov` 路径到达探针 + 断网 libFuzzer 接力**：
+  - 实现 `verify/coverage.py` 与 `repro-tool coverage`：解析 `fix.patch` 改动行与函数，通过 `cc-shim` 透明注入 Clang 覆盖率插桩，导出紧凑 JSON 指示命中函数与阻断分支行（通过真实 Docker 集成测试）；
+  - 实现 `verify/fuzz.py`：支持 `mode=guided` 提案，在 Stage 2 断网容器中跑受控时长的 libFuzzer，拿到 `crash_seed` 后自动固化并进入统一六次回放认证（通过真实 Docker 端到端集成测试）。
+- [x] **⑤ 仅输入 CVE ID 的自动解析（`repro intake --cve CVE-XXXX-YYYY`）**：
+  - 在 `intake/resolver.py` 按 **OSV.dev → GHSA → CVEListV5 / NVD** 优先级自动解析 `repo_url` 与 `fix_commit`（支持 GitHub PR `merge_commit_sha` 回溯与 `HTTPS_PROXY` 隧道）；
+  - 加入严格 SSRF 防护（仅 HTTPS:443、拒绝私网/回环/元数据主机与 IP、DNS 固定 IP 防重绑定、限制重定向跳数与响应体大小）；
+  - **fail-closed 兜底**：缺确切 commit 或多仓库/多提交歧义时停下并输出结构化候选列表，支持 `--repo` / `--fix-commit` / `--vuln-commit` 手动覆盖确认（已通过真实 `CVE-2022-25236`/`CVE-2022-23852`/`CVE-2019-13224` 在线实测）。
 
 **Phase 2 完成标准（DoD）**：
-- 跑通 **M2**（Make / Autotools 真实解析器 CVE，如 `libexpat` / `libpng` / `cJSON`，完成构建自愈、依赖层固化与反作弊验证）；
-- 跑通 **M3**（无预置 PoC，由 Claude Code + `repro-tool coverage` 或 Stage 2 断网 libFuzzer 接力触发崩溃并封存 `REPRODUCED`）。
+- [x] 全部 5 项核心能力通过单元与真实 Docker 隔离集成测试（含 L1 UBSan、`llvm-cov` 覆盖率探针、L3 `--network none` 回环 C/S `timeout_diff`、`apt_packages` 缓存镜像层、Stage 2 断网 libFuzzer 接力 M3 闭环及真实 CVE 自动解析）；
+- [ ] 可选追加真实施工验收：用 `repro run --cve CVE-2022-23852` 对真实 `libexpat`（M2）及真实无 PoC 案例跑全自动 Stage 1+2 端到端实测。
 
 ---
 

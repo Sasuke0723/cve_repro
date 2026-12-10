@@ -522,19 +522,24 @@ def main() -> None:
     name = os.path.basename(sys.argv[0])
     shim_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
     real = find_real(name, shim_dir)
+    args = list(sys.argv[1:])
+    extra_raw = os.environ.get("CVE_REPRO_EXTRA_CFLAGS", "").strip()
+    if extra_raw and args and not any(a in ("--version", "-v", "-V", "-E", "-M", "-MM") for a in args):
+        import shlex as _shlex
+        args = [*_shlex.split(extra_raw), *args]
     log_file = os.environ.get("CVE_REPRO_CC_SHIM_LOG")
     if log_file:
         try:
             record = {
                 "compiler": name,
                 "cwd": os.getcwd(),
-                "argv": [name, *sys.argv[1:]],
+                "argv": [name, *args],
             }
             with open(log_file, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\\n")
         except OSError:
             pass
-    os.execv(real, [real, *sys.argv[1:]])
+    os.execv(real, [real, *args])
 
 if __name__ == "__main__":
     main()

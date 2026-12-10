@@ -99,3 +99,20 @@ def test_export_tree_rejects_symlinks_inside_repo(tmp_path):
 
     with pytest.raises(GitBundleError, match="symlink"):
         repo.export_tree(oid)
+
+    # With resolve_internal_symlinks=True, safe in-repo symlinks materialize as copies.
+    resolved_tree = repo.export_tree(oid, resolve_internal_symlinks=True)
+    assert resolved_tree.files["link.c"] == resolved_tree.files["real.c"]
+
+    # Escaping symlinks must STILL be rejected even with resolve_internal_symlinks=True.
+    (src / "escape.c").symlink_to("../../etc/passwd")
+    _git(src, "add", "escape.c")
+    _git(src, "commit", "-m", "add escaping symlink")
+    bad_oid = _git(src, "rev-parse", "HEAD")
+    bad_bundle = tmp_path / "bad_sym.bundle"
+    _git(src, "bundle", "create", str(bad_bundle), "refs/heads/vulnerable")
+    bad_repo = GitRepository.from_bundle(
+        bad_bundle, tmp_path / "bare_bad.git", refs=("refs/heads/vulnerable",)
+    )
+    with pytest.raises(GitBundleError, match="escapes root"):
+        bad_repo.export_tree(bad_oid, resolve_internal_symlinks=True)

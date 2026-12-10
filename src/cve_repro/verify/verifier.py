@@ -22,6 +22,7 @@ from cve_repro.verify.compile_flags import (
     compare_build_flags,
     install_cc_shims,
 )
+from cve_repro.verify.fuzz import FuzzResult, run_offline_fuzzer
 from cve_repro.verify.sandbox import (
     DEFAULT_VERIFY_IMAGE,
     DockerSandbox,
@@ -38,7 +39,8 @@ from cve_repro.verify.verdict import ReplayRecord, VerdictDecision, compute_verd
 STAGE2_ASAN_OPTIONS: Final[str] = (
     "exitcode=86:abort_on_error=0:detect_leaks=0:symbolize=1:print_stacktrace=1"
 )
-STAGE2_UBSAN_OPTIONS: Final[str] = "print_stacktrace=1:halt_on_error=1"
+STAGE2_UBSAN_OPTIONS: Final[str] = "print_stacktrace=1:halt_on_error=1:exitcode=86"
+STAGE2_TSAN_OPTIONS: Final[str] = "halt_on_error=1:exitcode=86:symbolize=1"
 
 _BUILD_DRIVER_SCRIPT: Final[str] = """#!/usr/bin/env python3
 import json
@@ -72,6 +74,9 @@ def main() -> int:
 
     build_env = dict(base_env)
     build_env["CVE_REPRO_CC_SHIM_LOG"] = log_file
+    extra_cflags = plan.get("extra_cflags")
+    if extra_cflags:
+        build_env["CVE_REPRO_EXTRA_CFLAGS"] = extra_cflags
     rc = run_step("build", plan["build"], build_env)
     if rc != 0:
         return rc
@@ -118,6 +123,7 @@ class VerifyOutcome:
     runs: tuple[ReplayRecord, ...]
     timing: dict[str, float]
     build_logs: dict[str, str]
+    fuzz_result: FuzzResult | None = None
 
 
 def _chmod_tree_for_nonroot(root: Path) -> None:
@@ -152,19 +158,23 @@ def _find_compile_commands(src_dir: Path) -> Path | None:
 def _build_replay_command(
     candidate: CandidateBundle, *, container_src_root: str = "/work/src"
 ) -> tuple[list[str], bool]:
-    """Return ``(argv, send_input_on_stdin)`` for a replay execution."""
+    """Return ``(argv, send_input_on_stdin)`` for L1/L2/L3 replay execution."""
     target_bin = f"{container_src_root}/{candidate.entry['target_binary']}"
+    harness_rel = candidate.entry.get("harness")
+    harness_abs = f"{container_src_root}/{harness_rel}" if harness_rel else ""
     input_path = "/work/input"
     template = candidate.entry.get("command_template")
     if template:
         uses_input_placeholder = any("{input}" in tok for tok in template)
         cmd = [
-            tok.replace("{binary}", target_bin).replace("{input}", input_path)
+            tok.replace("{binary}", target_bin)
+            .replace("{input}", input_path)
+            .replace("{harness}", harness_abs)
             for tok in template
         ]
         return cmd, not uses_input_placeholder
     # Default: pass input file as argv[1] AND feed its bytes on stdin so harnesses
-    # reading either argv[1] or stdin both work seamlessly.
+    # reading either argv[1] or stdin (and libFuzzer targets taking a file arg) work.
     return [target_bin, input_path], True
 
 
@@ -189,6 +199,7 @@ def _prepare_build_workspace(
     candidate: CandidateBundle,
     candidate_dir: Path,
     local_mode: bool,
+    extra_cflags: str | None = None,
 ) -> tuple[Path, Path]:
     """Materialize pristine source tree, optional harness, build plan, and cc-shims."""
     work_root.mkdir(parents=True, exist_ok=True)
@@ -212,13 +223,15 @@ def _prepare_build_workspace(
     merged_env.update(candidate.environment.get("env", {}))
     merged_env.update(candidate.build_spec.get("env", {}))
 
-    plan = {
+    plan: dict[str, Any] = {
         "configure": candidate.build_spec.get("configure"),
         "build": candidate.build_spec["build"],
         "install": candidate.build_spec.get("install"),
         "outputs": candidate.build_spec["outputs"],
         "env": merged_env,
     }
+    if extra_cflags:
+        plan["extra_cflags"] = extra_cflags
     (work_root / "_build_plan.json").write_text(
         json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -247,13 +260,9 @@ def _run_verification_pipeline(
     resolved_cand_dir = Path(candidate_dir).resolve()
     candidate = load_candidate_bundle(resolved_cand_dir)
 
-    if candidate.mode != "fixed":
-        raise ValueError(
-            f"mode={candidate.mode!r} offline libFuzzer verification is scheduled for Phase 2"
-        )
     if candidate.runtime != "c":
         raise ValueError(
-            f"runtime={candidate.runtime!r} is not supported in Phase 1 (only 'c')"
+            f"runtime={candidate.runtime!r} is not supported yet (currently 'c')"
         )
 
     agent_audit = _load_agent_audit(resolved_cand_dir, candidate)
@@ -283,8 +292,8 @@ def _run_verification_pipeline(
             fix_oid = git_repo.resolve_commit(
                 fix_ref, candidate.repository["fixed_commit"]
             )
-            vuln_tree = git_repo.export_tree(vuln_oid)
-            fix_tree = git_repo.export_tree(fix_oid)
+            vuln_tree = git_repo.export_tree(vuln_oid, resolve_internal_symlinks=True)
+            fix_tree = git_repo.export_tree(fix_oid, resolve_internal_symlinks=True)
         except GitBundleError as error:
             raise ValueError(f"official repo.bundle export failed: {error}") from error
 
@@ -300,6 +309,7 @@ def _run_verification_pipeline(
             harness_file,
             harness_rel_path=candidate.entry["harness"],
             repo_paths=repo_paths,
+            oracle_kind=candidate.oracle["kind"],
         )
 
         # Resolve execution backend, image digest, and seccomp digest.
@@ -336,6 +346,8 @@ def _run_verification_pipeline(
         runs: list[ReplayRecord] = []
         build_ok = False
         build_error: str | None = None
+        fuzz_result: FuzzResult | None = None
+        cand_bytes_override: bytes | None = None
         t_build_start = time.monotonic()
 
         if anti_cheat.ok:
@@ -415,86 +427,98 @@ def _run_verification_pipeline(
                 normal_src = jsonutil.resolve_inside(
                     resolved_cand_dir, candidate.inputs["normal"]
                 )
-                assert candidate.inputs["candidate"] is not None
-                cand_src = jsonutil.resolve_inside(
-                    resolved_cand_dir, candidate.inputs["candidate"]
-                )
-
-                # Stage inputs with world-readable permissions for UID 65534:65534.
-                inputs_stage = tmp_root / "inputs"
-                inputs_stage.mkdir(mode=0o755)
-                normal_stage = inputs_stage / "normal"
-                cand_stage = inputs_stage / "candidate"
-                normal_bytes = normal_src.read_bytes()
-                cand_bytes = cand_src.read_bytes()
-                normal_stage.write_bytes(normal_bytes)
-                cand_stage.write_bytes(cand_bytes)
-                normal_stage.chmod(0o644)
-                cand_stage.chmod(0o644)
-
-                replay_cmd, use_stdin = _build_replay_command(candidate)
                 replay_env: dict[str, str] = dict(candidate.environment.get("env", {}))
                 replay_env.update(
                     {
                         "HOME": "/tmp",
                         "ASAN_OPTIONS": STAGE2_ASAN_OPTIONS,
                         "UBSAN_OPTIONS": STAGE2_UBSAN_OPTIONS,
+                        "TSAN_OPTIONS": STAGE2_TSAN_OPTIONS,
                     }
                 )
-                replay_limits = SandboxLimits(
-                    timeout_seconds=config.replay_timeout_seconds,
-                    memory=config.replay_memory,
-                    cpus=config.replay_cpus,
-                    pids_limit=config.replay_pids_limit,
-                    tmpfs_size="256m",
-                )
 
-                slots: list[tuple[str, Path, bytes]] = (
-                    [("normal", normal_stage, normal_bytes), ("candidate_1", cand_stage, cand_bytes)]
-                    if single_round
-                    else [
-                        ("normal", normal_stage, normal_bytes),
-                        ("candidate_1", cand_stage, cand_bytes),
-                        ("candidate_2", cand_stage, cand_bytes),
+                cand_bytes: bytes | None = None
+                if candidate.mode == "fixed":
+                    assert candidate.inputs["candidate"] is not None
+                    cand_src = jsonutil.resolve_inside(
+                        resolved_cand_dir, candidate.inputs["candidate"]
+                    )
+                    cand_bytes = cand_src.read_bytes()
+                else:
+                    # Guided mode: run bounded offline libFuzzer on pristine vulnerable build.
+                    seed_files = [
+                        jsonutil.resolve_inside(resolved_cand_dir, rel)
+                        for rel in candidate.inputs["seed_corpus"]
                     ]
-                )
+                    max_fuzz = int(candidate.exploration.get("max_fuzz_seconds", 300))
+                    if single_round:
+                        max_fuzz = min(max_fuzz, 30)
+                    fuzz_work = tmp_root / "fuzz-work"
+                    fuzz_result = run_offline_fuzzer(
+                        runner=runner,
+                        image_ref=image_ref,
+                        vuln_src_dir=build_dirs["vulnerable"],
+                        target_binary=candidate.entry["target_binary"],
+                        seed_files=seed_files,
+                        fuzz_work_dir=fuzz_work,
+                        max_fuzz_seconds=max_fuzz,
+                        env=replay_env,
+                        local_mode=local_mode,
+                    )
+                    if fuzz_result.found_crash and fuzz_result.crash_bytes is not None:
+                        cand_bytes = fuzz_result.crash_bytes
+                        cand_bytes_override = fuzz_result.crash_bytes
 
-                for version in ("vulnerable", "fixed"):
-                    src_dir = build_dirs[version]
-                    for slot, stage_path, raw_bytes in slots:
-                        r_res = runner.run(
-                            image=image_ref,
-                            command=replay_cmd,
-                            workdir="/work/src",
-                            mounts=[
-                                MountSpec(src_dir, "/work/src", read_only=True),
-                                MountSpec(stage_path, "/work/input", read_only=True),
-                            ],
-                            env=replay_env,
-                            limits=replay_limits,
-                            stdin_bytes=raw_bytes if use_stdin else None,
-                        )
-                        runs.append(
-                            ReplayRecord(
-                                version=version,
-                                slot=slot,
-                                exit_code=r_res.exit_code,
-                                stdout=r_res.stdout.decode("utf-8", "replace"),
-                                stderr=r_res.stderr.decode("utf-8", "replace"),
-                                duration_seconds=r_res.duration_seconds,
-                                timed_out=r_res.timed_out,
-                                oom_killed=r_res.oom_killed,
-                                log_truncated=r_res.log_truncated,
-                                error=r_res.error,
+                if cand_bytes is not None:
+                    # Stage inputs with world-readable permissions for UID 65534:65534.
+                    inputs_stage = tmp_root / "inputs"
+                    inputs_stage.mkdir(mode=0o755)
+                    normal_stage = inputs_stage / "normal"
+                    cand_stage = inputs_stage / "candidate"
+                    normal_bytes = normal_src.read_bytes()
+                    normal_stage.write_bytes(normal_bytes)
+                    cand_stage.write_bytes(cand_bytes)
+                    normal_stage.chmod(0o644)
+                    cand_stage.chmod(0o644)
+
+                    replay_cmd, use_stdin = _build_replay_command(candidate)
+                    replay_limits = SandboxLimits(
+                        timeout_seconds=config.replay_timeout_seconds,
+                        memory=config.replay_memory,
+                        cpus=config.replay_cpus,
+                        pids_limit=config.replay_pids_limit,
+                        tmpfs_size="256m",
+                    )
+
+                    slots: list[tuple[str, Path, bytes]] = (
+                        [("normal", normal_stage, normal_bytes), ("candidate_1", cand_stage, cand_bytes)]
+                        if single_round
+                        else [
+                            ("normal", normal_stage, normal_bytes),
+                            ("candidate_1", cand_stage, cand_bytes),
+                            ("candidate_2", cand_stage, cand_bytes),
+                        ]
+                    )
+
+                    for version in ("vulnerable", "fixed"):
+                        src_dir = build_dirs[version]
+                        for slot, stage_path, raw_bytes in slots:
+                            r_res = runner.run(
+                                image=image_ref,
+                                command=replay_cmd,
+                                workdir="/work/src",
+                                mounts=[
+                                    MountSpec(src_dir, "/work/src", read_only=True),
+                                    MountSpec(stage_path, "/work/input", read_only=True),
+                                ],
+                                env=replay_env,
+                                limits=replay_limits,
+                                stdin_bytes=raw_bytes if use_stdin else None,
                             )
-                        )
-                        if single_round and slot == "candidate_1":
-                            # Mirror candidate_1 -> candidate_2 in fast 1-round self-check
-                            # so the exact same verdict engine evaluates the outcome.
                             runs.append(
                                 ReplayRecord(
                                     version=version,
-                                    slot="candidate_2",
+                                    slot=slot,
                                     exit_code=r_res.exit_code,
                                     stdout=r_res.stdout.decode("utf-8", "replace"),
                                     stderr=r_res.stderr.decode("utf-8", "replace"),
@@ -505,28 +529,68 @@ def _run_verification_pipeline(
                                     error=r_res.error,
                                 )
                             )
+                            if single_round and slot == "candidate_1":
+                                runs.append(
+                                    ReplayRecord(
+                                        version=version,
+                                        slot="candidate_2",
+                                        exit_code=r_res.exit_code,
+                                        stdout=r_res.stdout.decode("utf-8", "replace"),
+                                        stderr=r_res.stderr.decode("utf-8", "replace"),
+                                        duration_seconds=r_res.duration_seconds,
+                                        timed_out=r_res.timed_out,
+                                        oom_killed=r_res.oom_killed,
+                                        log_truncated=r_res.log_truncated,
+                                        error=r_res.error,
+                                    )
+                                )
         else:
             t_build_done = time.monotonic()
 
-        decision = compute_verdict(
-            oracle_spec=candidate.oracle,
-            runs=runs,
-            repo_paths=repo_paths,
-            harness_path=candidate.entry["harness"],
-            build_ok=build_ok,
-            build_error=build_error,
-            comparable=comparability.comparable if comparability is not None else False,
-            comparability_reason=(
-                comparability.reason if comparability is not None else ""
-            ),
-            anti_cheat_ok=anti_cheat.ok,
-            anti_cheat_violations=anti_cheat.violations,
-        )
+        if (
+            candidate.mode == "guided"
+            and fuzz_result is not None
+            and not fuzz_result.found_crash
+            and anti_cheat.ok
+            and build_ok
+            and comparability is not None
+            and comparability.comparable
+        ):
+            decision = VerdictDecision(
+                verdict="NOT_REPRODUCED",
+                reason_code="FUZZ_NO_CRASH",
+                explanation=(
+                    f"offline libFuzzer ran for {fuzz_result.duration_seconds:.2f}s "
+                    "without producing a crashing input"
+                ),
+                run_evaluations={},
+                attribution={},
+            )
+        else:
+            decision = compute_verdict(
+                oracle_spec=candidate.oracle,
+                runs=runs,
+                repo_paths=repo_paths,
+                harness_path=candidate.entry["harness"],
+                build_ok=build_ok,
+                build_error=build_error,
+                comparable=comparability.comparable if comparability is not None else False,
+                comparability_reason=(
+                    comparability.reason if comparability is not None else ""
+                ),
+                anti_cheat_ok=anti_cheat.ok,
+                anti_cheat_violations=anti_cheat.violations,
+            )
 
         t_end = time.monotonic()
         timing = {
             "build_seconds": t_build_done - t_build_start,
-            "replay_seconds": t_end - t_build_done,
+            "fuzz_seconds": fuzz_result.duration_seconds if fuzz_result is not None else 0.0,
+            "replay_seconds": max(
+                0.0,
+                (t_end - t_build_done)
+                - (fuzz_result.duration_seconds if fuzz_result is not None else 0.0),
+            ),
             "total_seconds": t_end - t_start,
         }
 
@@ -548,6 +612,9 @@ def _run_verification_pipeline(
                 runs=runs,
                 timing=timing,
                 raw_compile_evidence=raw_compile_evidence,
+                candidate_bytes_override=cand_bytes_override,
+                fuzz_info=fuzz_result.summary_dict() if fuzz_result is not None else None,
+                fuzz_log=fuzz_result.log if fuzz_result is not None else None,
             )
 
         return VerifyOutcome(
@@ -559,6 +626,7 @@ def _run_verification_pipeline(
             runs=tuple(runs),
             timing=timing,
             build_logs=build_logs,
+            fuzz_result=fuzz_result,
         )
 
 

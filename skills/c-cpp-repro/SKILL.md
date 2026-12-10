@@ -16,27 +16,36 @@ description: Reproduce a real C/C++ open-source CVE from two pinned commits (vul
      null deref, integer overflow, assertion failure, DoS loop, etc.).
 
 ## 2. Build Both Versions Identically
-- Prefer `cmake` (with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`) or `make` over a
-  custom shell script whenever possible.
-- Compile both `vulnerable` and `fixed` with identical sanitizer and debug flags,
-  e.g. `["-fsanitize=address", "-g", "-O1", "-fno-omit-frame-pointer"]`.
+- Prefer `cmake` (with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`) or `make` / `autotools`
+  over a custom shell script whenever possible.
+- Compile BOTH the target library AND any harness with identical sanitizer and debug flags,
+  e.g. `["-fsanitize=address", "-g", "-O1", "-fno-omit-frame-pointer"]` (or
+  `-fsanitize=undefined`, `-fsanitize=thread`, `-fsanitize=fuzzer,address` for `guided`).
+- For older C/C++ codebases hitting Clang 19 stricter diagnostics (e.g. implicit int,
+  `-Werror`), pass compatibility flags identically to both versions (e.g. `-Wno-error`,
+  `-Wno-implicit-function-declaration`, `-std=gnu99`) and check OSS-Fuzz/ARVO build patterns.
 - If you install missing Debian packages with `sudo apt-get install`, append
-  each package name to `environment.apt_packages` in `candidate.json`.
+  each package name to `environment.apt_packages` in `candidate.json`. Stage 2
+  caches those packages into a local layer image and executes offline (`--network none`).
 
 ## 3. Construct the Minimal Trigger
 1. Pick the simplest entry level (`L1` CLI/fuzz target > `L2` minimal `harness.c`
-   > `L3` loopback C/S).
-2. Prepare a benign `inputs/normal.txt` that exits cleanly on BOTH versions with
-   identical behavior.
-3. Construct `inputs/candidate.bin` (you may write a Python generator script to
-   produce structurally valid inputs) and verify:
-   - `vulnerable` crashes with a real fault inside target library source frames;
-   - `fixed` exits cleanly on the exact same input without sanitizer errors.
-4. **Guided Fallback (`mode: "guided"`)**: If the build and harness reach the
-   patched function cleanly (verified via coverage or logging) but you cannot
-   hand-craft a crashing input within budget, provide a clean `libFuzzer`
-   harness and a non-empty `inputs/seed_corpus/` directory so Stage 2 can run
-   offline fuzzing.
+   > `L3` loopback C/S):
+   - `L1`: Set `entry.command_template` (e.g. `["{binary}", "{input}"]`) without writing a custom harness.
+   - `L2`: Write a minimal `harness.c` calling the library API and compile it into `target_binary`.
+   - `L3`: For network-service CVEs, run both server and client inside the same container over
+     `127.0.0.1` loopback (Stage 2 keeps `--network none` externally while `lo` is active); you may
+     use `entry.command_template: ["python3", "{harness}", "{binary}", "{input}"]` or a C loopback driver.
+2. Pick the right Oracle (`oracle.kind`): `asan`, `ubsan`, `tsan`, `crash` (SIGSEGV/SIGABRT/Assertion),
+   or `timeout_diff` (DoS / infinite loop where `vulnerable` hits hard timeout and `fixed` exits cleanly
+   within `max_fixed_seconds`).
+3. Prepare a benign `inputs/normal.*` that exits cleanly on BOTH versions.
+4. Use `repro-tool coverage /candidate` whenever an input fails to crash to check whether execution
+   reached `fix.patch` functions/lines and which branch stopped it.
+5. **Guided Fallback (`mode: "guided"`)**: If the build and `LLVMFuzzerTestOneInput` harness reach the
+   patched function cleanly (verified via `repro-tool coverage`) but hand-crafting a crash input stalls,
+   build with `-fsanitize=fuzzer,address` (or `-fsanitize=fuzzer,undefined`), provide a non-empty
+   `inputs/seed_corpus/`, and let Stage 2 run offline libFuzzer + unified 6-replay certification.
 
 ## 4. Deliver `candidate/`
 

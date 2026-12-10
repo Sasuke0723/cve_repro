@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from cve_repro.verify.anti_cheat import AttributionResult, check_stack_attribution
-from cve_repro.verify.oracles import OracleEvaluation, evaluate_oracle, is_clean_run
+from cve_repro.verify.oracles import (
+    DEFAULT_TIMEOUT_DIFF_MAX_FIXED_SECONDS,
+    OracleEvaluation,
+    evaluate_oracle,
+    is_clean_run,
+)
 
 REQUIRED_RUN_KEYS: Final[tuple[tuple[str, str], ...]] = (
     ("vulnerable", "normal"),
@@ -201,8 +206,12 @@ def compute_verdict(
             )
 
     # Priority 4: Fixed version must remain clean on both candidate replays.
+    max_fixed_seconds = float(
+        oracle_spec.get("max_fixed_seconds", DEFAULT_TIMEOUT_DIFF_MAX_FIXED_SECONDS)
+    )
     for slot in ("candidate_1", "candidate_2"):
         key = ("fixed", slot)
+        rec = run_map[key]
         if evals[key].matched:
             return finish(
                 "INCONCLUSIVE",
@@ -215,6 +224,15 @@ def compute_verdict(
                 "INCONCLUSIVE",
                 "OTHER_CRASH",
                 f"fixed/{slot} was not clean: {clean_reason}",
+            )
+        if oracle_kind == "timeout_diff" and rec.duration_seconds > max_fixed_seconds:
+            return finish(
+                "INCONCLUSIVE",
+                "FIXED_STILL_VULNERABLE",
+                (
+                    f"fixed/{slot} took {rec.duration_seconds:.3f}s, exceeding "
+                    f"timeout_diff threshold {max_fixed_seconds:.3f}s"
+                ),
             )
 
     # Priority 5 & 6: Vulnerable candidate_1 and candidate_2 consistency + attribution.
@@ -232,20 +250,21 @@ def compute_verdict(
         )
 
     if v1_eval.matched and v2_eval.matched:
-        attrs: dict[str, AttributionResult] = {}
-        for slot, ev in (("candidate_1", v1_eval), ("candidate_2", v2_eval)):
-            attr = check_stack_attribution(
-                ev.frames, repo_paths=repo_paths, harness_path=harness_path
-            )
-            attrs[slot] = attr
-            attribution_summary[f"vulnerable/{slot}"] = attr.as_dict()
-        for slot in ("candidate_1", "candidate_2"):
-            if not attrs[slot].ok:
-                return finish(
-                    "INCONCLUSIVE",
-                    "ANTI_CHEAT_FAILED",
-                    f"vulnerable/{slot} failed stack attribution: {attrs[slot].reason}",
+        if v1_eval.requires_attribution or v2_eval.requires_attribution:
+            attrs: dict[str, AttributionResult] = {}
+            for slot, ev in (("candidate_1", v1_eval), ("candidate_2", v2_eval)):
+                attr = check_stack_attribution(
+                    ev.frames, repo_paths=repo_paths, harness_path=harness_path
                 )
+                attrs[slot] = attr
+                attribution_summary[f"vulnerable/{slot}"] = attr.as_dict()
+            for slot in ("candidate_1", "candidate_2"):
+                if not attrs[slot].ok:
+                    return finish(
+                        "INCONCLUSIVE",
+                        "ANTI_CHEAT_FAILED",
+                        f"vulnerable/{slot} failed stack attribution: {attrs[slot].reason}",
+                    )
         return finish(
             "REPRODUCED",
             "ORACLE_MATCHED",

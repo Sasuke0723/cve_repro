@@ -122,6 +122,9 @@ def write_evidence_bundle(
     runs: Sequence[ReplayRecord],
     timing: Mapping[str, float],
     raw_compile_evidence: Mapping[str, tuple[str, bytes]] | None = None,
+    candidate_bytes_override: bytes | None = None,
+    fuzz_info: Mapping[str, Any] | None = None,
+    fuzz_log: str | None = None,
 ) -> Path:
     """Write the complete §3.4 offline evidence bundle and SHA-256 ``manifest.json``."""
     out_path = Path(out_dir)
@@ -153,9 +156,16 @@ def write_evidence_bundle(
     inputs_dir.mkdir(parents=True, exist_ok=True)
     normal_src = jsonutil.resolve_inside(candidate_dir, candidate.inputs["normal"])
     (inputs_dir / "normal").write_bytes(normal_src.read_bytes())
-    if candidate.inputs["candidate"] is not None:
+    if candidate_bytes_override is not None:
+        (inputs_dir / "candidate").write_bytes(candidate_bytes_override)
+    elif candidate.inputs["candidate"] is not None:
         cand_src = jsonutil.resolve_inside(candidate_dir, candidate.inputs["candidate"])
         (inputs_dir / "candidate").write_bytes(cand_src.read_bytes())
+
+    if fuzz_log is not None:
+        fuzz_dir = root / "fuzz"
+        fuzz_dir.mkdir(parents=True, exist_ok=True)
+        (fuzz_dir / "fuzz.log").write_text(fuzz_log, encoding="utf-8")
 
     # 3. Build artifacts: build/{vulnerable,fixed}/build.log & compile_flags.json
     for version in ("vulnerable", "fixed"):
@@ -221,6 +231,7 @@ def write_evidence_bundle(
             "attribution": decision.attribution,
         },
         "oracle": candidate.oracle,
+        "fuzzing": dict(fuzz_info) if fuzz_info is not None else None,
         "runs": runs_report,
         "timing": {k: round(float(v), 6) for k, v in timing.items()},
         "cost": cost_info,
@@ -450,7 +461,11 @@ def verify_evidence_bundle(bundle_dir: Path) -> BundleVerifyResult:
         if not harness_file.is_file():
             errors.append(f"archived harness file missing: {archived_harness}")
         else:
-            rescan = scan_harness_file(harness_file, harness_rel_path=str(archived_harness))
+            rescan = scan_harness_file(
+                harness_file,
+                harness_rel_path=str(archived_harness),
+                oracle_kind=candidate.oracle["kind"],
+            )
             if not rescan.ok and verdict == "REPRODUCED":
                 errors.append(
                     "archived harness failed offline anti-cheat scan: "
@@ -508,29 +523,44 @@ def verify_evidence_bundle(bundle_dir: Path) -> BundleVerifyResult:
             if isinstance(entry, dict) and isinstance(entry.get("matched_repo_path"), str):
                 repo_paths.add(entry["matched_repo_path"])
 
-    recomputed = compute_verdict(
-        oracle_spec=candidate.oracle,
-        runs=replay_records,
-        repo_paths=repo_paths,
-        harness_path=candidate.entry["harness"],
-        build_ok=build_ok,
-        build_error="recorded build failure",
-        comparable=comparable,
-        comparability_reason=str(compile_flags_doc.get("reason", ""))
-        if isinstance(compile_flags_doc, dict)
-        else "",
-        anti_cheat_ok=anti_cheat_ok,
-        anti_cheat_violations=(
-            anti_cheat_doc.get("violations", [])
-            if isinstance(anti_cheat_doc, dict)
-            else []
-        ),
-    )
-    if recomputed.verdict != verdict or recomputed.reason_code != reason_code:
-        errors.append(
-            f"report.json verdict ({verdict}/{reason_code}) does not match "
-            f"recomputed verdict from archived logs ({recomputed.verdict}/{recomputed.reason_code})"
+    fuzz_doc = report_doc.get("fuzzing")
+    if (
+        candidate.mode == "guided"
+        and isinstance(fuzz_doc, dict)
+        and fuzz_doc.get("found_crash") is False
+        and build_ok
+        and comparable
+        and anti_cheat_ok
+    ):
+        if verdict != "NOT_REPRODUCED" or reason_code != "FUZZ_NO_CRASH":
+            errors.append(
+                f"guided bundle with found_crash=false must be NOT_REPRODUCED/FUZZ_NO_CRASH, "
+                f"got {verdict}/{reason_code}"
+            )
+    else:
+        recomputed = compute_verdict(
+            oracle_spec=candidate.oracle,
+            runs=replay_records,
+            repo_paths=repo_paths,
+            harness_path=candidate.entry["harness"],
+            build_ok=build_ok,
+            build_error="recorded build failure",
+            comparable=comparable,
+            comparability_reason=str(compile_flags_doc.get("reason", ""))
+            if isinstance(compile_flags_doc, dict)
+            else "",
+            anti_cheat_ok=anti_cheat_ok,
+            anti_cheat_violations=(
+                anti_cheat_doc.get("violations", [])
+                if isinstance(anti_cheat_doc, dict)
+                else []
+            ),
         )
+        if recomputed.verdict != verdict or recomputed.reason_code != reason_code:
+            errors.append(
+                f"report.json verdict ({verdict}/{reason_code}) does not match "
+                f"recomputed verdict from archived logs ({recomputed.verdict}/{recomputed.reason_code})"
+            )
 
     return BundleVerifyResult(
         ok=len(errors) == 0,

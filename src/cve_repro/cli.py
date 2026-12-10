@@ -11,7 +11,7 @@ import tempfile
 from cve_repro import __version__
 from cve_repro.candidate import CandidateBundleError, load_candidate_bundle
 from cve_repro.discover import ClaudeCodeDriver, DEFAULT_EXPLORE_IMAGE, ExploreConfig
-from cve_repro.intake import IntakeError, create_intake
+from cve_repro.intake import IntakeError, ResolutionError, create_intake
 from cve_repro.verify import (
     DEFAULT_VERIFY_IMAGE,
     SandboxError,
@@ -38,7 +38,14 @@ def _cmd_intake(args: argparse.Namespace) -> int:
             advisory_url=args.advisory_url,
         )
     except IntakeError as error:
-        _print_json({"ok": False, "error": str(error)})
+        payload: dict[str, object] = {"ok": False, "error": str(error)}
+        cause = error.__cause__
+        if isinstance(cause, ResolutionError):
+            if cause.candidates:
+                payload["candidates"] = [c.as_dict() for c in cause.candidates]
+            if cause.references:
+                payload["references"] = list(cause.references)
+        _print_json(payload)
         return 2
     _print_json(
         {
@@ -158,7 +165,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
             advisory_url=args.advisory_url,
         )
     except IntakeError as error:
-        _print_json({"ok": False, "stage": "intake", "error": str(error)})
+        payload: dict[str, object] = {"ok": False, "stage": "intake", "error": str(error)}
+        cause = error.__cause__
+        if isinstance(cause, ResolutionError):
+            if cause.candidates:
+                payload["candidates"] = [c.as_dict() for c in cause.candidates]
+            if cause.references:
+                payload["references"] = list(cause.references)
+        _print_json(payload)
         return 2
 
     explore_config = ExploreConfig(
@@ -244,10 +258,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     intake_p.add_argument("--cve", required=True, help="CVE ID (e.g. CVE-2019-13224)")
     intake_p.add_argument(
-        "--repo", required=True, help="Repository HTTPS URL or local path"
+        "--repo",
+        default=None,
+        help="Optional repository HTTPS URL or local path (auto-resolved from CVE if omitted)",
     )
     intake_p.add_argument(
-        "--fix-commit", required=True, help="Commit SHA/ref containing the fix"
+        "--fix-commit",
+        default=None,
+        help="Optional commit SHA/ref containing the fix (auto-resolved from CVE if omitted)",
     )
     intake_p.add_argument(
         "--vuln-commit",
@@ -326,8 +344,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run full end-to-end pipeline: intake -> discover -> verify -> verify-bundle",
     )
     run_p.add_argument("--cve", required=True)
-    run_p.add_argument("--repo", required=True)
-    run_p.add_argument("--fix-commit", required=True)
+    run_p.add_argument("--repo", default=None)
+    run_p.add_argument("--fix-commit", default=None)
     run_p.add_argument("--vuln-commit", default=None)
     run_p.add_argument("--case-id", default=None)
     run_p.add_argument("--advisory-file", type=Path, default=None)

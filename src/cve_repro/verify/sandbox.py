@@ -305,7 +305,7 @@ def ensure_dependency_image(
         check=False,
     )
     if probe.returncode == 0 and probe.stdout.strip():
-        return cache_tag, probe.stdout.strip()
+        return cache_tag, inspect_image_digest(cache_tag)
 
     pkg_line = " ".join(packages)
     dockerfile = (

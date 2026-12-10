@@ -11,6 +11,7 @@ from typing import Any
 
 from cve_repro import __version__
 from cve_repro.candidate import CandidateBundleError
+from cve_repro.verify.coverage import probe_candidate_coverage
 from cve_repro.verify.sandbox import DEFAULT_VERIFY_IMAGE, SandboxError
 from cve_repro.verify.verifier import VerifyConfig, quick_check_candidate
 
@@ -74,10 +75,40 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 0 if decision.verdict == "REPRODUCED" else 1
 
 
+def _cmd_coverage(args: argparse.Namespace) -> int:
+    use_local = (
+        True
+        if args.local
+        else (False if args.docker else _default_local_mode())
+    )
+    try:
+        report = probe_candidate_coverage(
+            args.candidate_dir,
+            input_path=args.input,
+            local=use_local,
+            base_image=args.verify_image,
+            build_timeout_seconds=args.build_timeout,
+            replay_timeout_seconds=args.replay_timeout,
+        )
+    except (CandidateBundleError, SandboxError, ValueError) as error:
+        print(
+            json.dumps(
+                {"ok": False, "stage": "validate", "error": str(error)},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 2
+    print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    if not report.ok:
+        return 2
+    return 0 if report.reached_patch else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="repro-tool",
-        description="Deterministic self-check helper for Stage 1 exploration",
+        description="Deterministic self-check and coverage helper for Stage 1 exploration",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
@@ -104,6 +135,25 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--build-timeout", type=float, default=300.0)
     check.add_argument("--replay-timeout", type=float, default=30.0)
     check.set_defaults(func=_cmd_check)
+
+    cov = sub.add_parser(
+        "coverage",
+        help="Check via llvm-cov whether an input reaches fix.patch functions and lines",
+    )
+    cov.add_argument("candidate_dir", type=Path)
+    cov.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help="Optional input file to trace (defaults to candidate/seed/normal input)",
+    )
+    cov_mode = cov.add_mutually_exclusive_group()
+    cov_mode.add_argument("--local", action="store_true")
+    cov_mode.add_argument("--docker", action="store_true")
+    cov.add_argument("--verify-image", default=DEFAULT_VERIFY_IMAGE)
+    cov.add_argument("--build-timeout", type=float, default=300.0)
+    cov.add_argument("--replay-timeout", type=float, default=30.0)
+    cov.set_defaults(func=_cmd_coverage)
     return parser
 
 

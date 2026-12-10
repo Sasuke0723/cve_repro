@@ -11,7 +11,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import signal
 import subprocess
@@ -372,8 +373,16 @@ class GitRepository:
             raise GitBundleError("source file exceeds cap")
         return data
 
-    def export_tree(self, commit: str) -> ExportedTree:
-        """Return every regular file of ``commit`` with its executable bit."""
+    def export_tree(
+        self, commit: str, *, resolve_internal_symlinks: bool = False
+    ) -> ExportedTree:
+        """Return every regular file of ``commit`` with its executable bit.
+
+        When ``resolve_internal_symlinks=True``, relative symlinks pointing strictly
+        inside the repository tree are materialized as copies of their target blob
+        (never writing actual symlinks to disk), while absolute or escaping symlinks
+        are still rejected fail-closed.
+        """
         if not _OID.fullmatch(commit):
             raise GitBundleError("commit must be a full object ID")
         tree_oid = (
@@ -401,6 +410,7 @@ class GitRepository:
         )
         listing = _decode_utf8(output, "repository tree contains a non-UTF-8 path")
         entries: list[tuple[str, str, bool]] = []
+        symlink_entries: list[tuple[str, str]] = []
         total = 0
         for line in listing.split("\x00"):
             if not line:
@@ -417,7 +427,10 @@ class GitRepository:
             if object_type == "commit":
                 raise GitBundleError(f"source tree holds a submodule: {path}")
             if mode == "120000":
-                raise GitBundleError(f"source tree holds a symlink: {path}")
+                if not resolve_internal_symlinks:
+                    raise GitBundleError(f"source tree holds a symlink: {path}")
+                symlink_entries.append((path, oid))
+                continue
             if object_type != "blob" or mode not in ("100644", "100755"):
                 raise GitBundleError(f"source tree entry {path} has mode {mode}")
             try:
@@ -437,6 +450,40 @@ class GitRepository:
                 output_cap_message="source tree is too large to export",
             )
             files[path] = (data, executable)
+        for link_path, oid in symlink_entries:
+            raw_target = self._run_limited(
+                "cat-file",
+                "blob",
+                oid,
+                max_stdout_bytes=4096,
+                output_cap_message="symlink target exceeds cap",
+            )
+            target_text = _decode_utf8(
+                raw_target, f"symlink target for {link_path} is not UTF-8"
+            ).strip()
+            if not target_text or target_text.startswith("/") or "\\" in target_text:
+                raise GitBundleError(
+                    f"source tree holds an unsafe symlink: {link_path} -> {target_text!r}"
+                )
+            link_parent = posixpath.dirname(link_path)
+            joined = posixpath.normpath(
+                posixpath.join(link_parent, target_text) if link_parent else target_text
+            )
+            if (
+                joined == "."
+                or joined.startswith("../")
+                or joined == ".."
+                or PurePosixPath(joined).is_absolute()
+            ):
+                raise GitBundleError(
+                    f"source tree symlink escapes root: {link_path} -> {target_text!r}"
+                )
+            if joined in files:
+                target_data, target_exec = files[joined]
+                total += len(target_data)
+                if total > MAX_EXPORT_TREE_BYTES:
+                    raise GitBundleError("source tree is too large to export")
+                files[link_path] = (target_data, target_exec)
         digest = jsonutil.digest_json(
             {path: jsonutil.digest_bytes(data) for path, (data, _x) in files.items()}
         )

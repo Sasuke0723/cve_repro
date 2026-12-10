@@ -240,8 +240,8 @@ def _detect_build_hints(
 def create_intake(
     *,
     cve_id: str,
-    repo: str,
-    fix_commit: str,
+    repo: str | None = None,
+    fix_commit: str | None = None,
     out_dir: Path,
     vuln_commit: str | None = None,
     case_id: str | None = None,
@@ -250,14 +250,40 @@ def create_intake(
     advisory_license: str = "CC-BY-4.0",
     permitted_uses: tuple[str, ...] = ("reproduction",),
     timeout: float = INTAKE_GIT_TIMEOUT_SECONDS,
+    advisory_doc: Mapping[str, Any] | None = None,
 ) -> IntakeBundle:
-    """Fetch pinned commits, create read-only ``repo.bundle``, and write ``intake.json``."""
+    """Fetch pinned commits, create read-only ``repo.bundle``, and write ``intake.json``.
+
+    When ``repo`` or ``fix_commit`` is omitted, automatically resolves the CVE across
+    OSV.dev -> GHSA -> CVEListV5 -> NVD (fail-closed on missing or ambiguous commits).
+    """
     try:
         cve = jsonutil.require_text(cve_id, "cve_id")
     except ValueError as error:
         raise IntakeError(str(error)) from error
     if not _CVE_RE.fullmatch(cve):
         raise IntakeError(f"cve_id must match CVE-YYYY-NNNN+, got {cve!r}")
+
+    resolved_advisory_doc: Mapping[str, Any] | None = advisory_doc
+    if repo is None or fix_commit is None:
+        from cve_repro.intake.resolver import ResolutionError, resolve_cve
+
+        try:
+            resolved = resolve_cve(
+                cve,
+                repo_override=repo,
+                fix_commit_override=fix_commit,
+            )
+        except ResolutionError as error:
+            raise IntakeError(str(error)) from error
+        repo = resolved.repo_url
+        fix_commit = resolved.fix_commit
+        if advisory_url is None:
+            advisory_url = resolved.source_url
+        if advisory_license == "CC-BY-4.0":
+            advisory_license = resolved.advisory_license
+        if advisory_file is None and resolved_advisory_doc is None:
+            resolved_advisory_doc = resolved.advisory_doc
 
     fix_ref = jsonutil.require_text(fix_commit, "fix_commit")
     if not _COMMIT_REF_RE.fullmatch(fix_ref):
@@ -448,6 +474,11 @@ def create_intake(
         if not isinstance(parsed_adv, dict):
             raise IntakeError("advisory file must contain a JSON object")
         advisory_path.write_bytes(raw_adv)
+    elif resolved_advisory_doc is not None:
+        advisory_path.write_text(
+            json.dumps(dict(resolved_advisory_doc), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
     else:
         minimal_advisory = {
             "cve_id": cve,
