@@ -132,6 +132,41 @@ def test_resolve_cve_priority_osv_then_ghsa_then_pr_fallback():
     assert res_pr.repo_url == "https://github.com/org/lib"
     assert res_pr.fix_commit == pr_sha
 
+    # OSV FIX PR reference must take priority over cve-osv-conversion release-tag commits.
+    release_sha = "9" * 40
+    fix_pr_sha = "c" * 40
+
+    def fetch_osv_release_vs_pr(url: str, _hdrs: Mapping[str, str] | None) -> Any:
+        if "api.osv.dev" in url:
+            return {
+                "id": "CVE-2022-23852",
+                "references": [
+                    {"type": "FIX", "url": "https://github.com/libexpat/libexpat/pull/550"}
+                ],
+                "affected": [
+                    {
+                        "ranges": [
+                            {
+                                "type": "GIT",
+                                "repo": "https://github.com/libexpat/libexpat",
+                                "events": [{"introduced": "0"}, {"fixed": release_sha}],
+                                "database_specific": {
+                                    "extracted_events": [
+                                        {"source": "CPE_RANGE", "range": [{"fixed": "2.4.4"}]}
+                                    ]
+                                },
+                            }
+                        ]
+                    }
+                ],
+            }
+        if "api.github.com/repos/libexpat/libexpat/pulls/550" in url:
+            return {"merged": True, "merge_commit_sha": fix_pr_sha}
+        return None
+
+    res_expat = resolve_cve("CVE-2022-23852", fetcher=fetch_osv_release_vs_pr)
+    assert res_expat.fix_commit == fix_pr_sha
+
 
 def test_resolve_cve_fail_closed_on_missing_or_ambiguous(tmp_path: Path, capsys, monkeypatch):
     def fetch_ambiguous(url: str, _hdrs: Mapping[str, str] | None) -> Any:

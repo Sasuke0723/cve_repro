@@ -229,6 +229,20 @@ def test_anti_cheat_static_scanner_and_stack_attribution():
     assert attr_bad.ok is False
     assert "harness" in attr_bad.reason
 
+    # Project source files under a `lib/` subdirectory (e.g. expat/lib/xmlparse.c)
+    # must NOT be mistaken for system `/lib/` runtime frames.
+    proj_lib_frames = parse_asan_frames(
+        "    #0 0x100 in XML_GetBuffer /work/src/expat/lib/xmlparse.c:2070:16\n"
+        "    #1 0x200 in main /work/src/harness.c:50:16\n"
+    )
+    attr_proj_lib = check_stack_attribution(
+        proj_lib_frames,
+        repo_paths={"expat/lib/xmlparse.c"},
+        harness_path="harness.c",
+    )
+    assert attr_proj_lib.ok is True
+    assert attr_proj_lib.matched_repo_path == "expat/lib/xmlparse.c"
+
 
 def test_oracle_asan_interceptor_fallback():
     interceptor_log = (

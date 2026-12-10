@@ -370,9 +370,15 @@ def _extract_github_pr_urls(urls: list[str]) -> list[tuple[str, str, str, str]]:
     return prs
 
 
-def _parse_osv(doc: Mapping[str, Any]) -> tuple[list[CommitCandidate], list[str]]:
-    candidates: list[CommitCandidate] = []
+def _parse_osv(
+    doc: Mapping[str, Any],
+) -> tuple[list[CommitCandidate], list[CommitCandidate], list[str], list[str]]:
+    """Return ``(exact_candidates, release_tag_candidates, fix_refs, all_refs)``."""
+    exact_candidates: list[CommitCandidate] = []
+    release_candidates: list[CommitCandidate] = []
+    fix_refs: list[str] = []
     refs: list[str] = []
+
     for aff in doc.get("affected", []) or []:
         if not isinstance(aff, Mapping):
             continue
@@ -383,26 +389,39 @@ def _parse_osv(doc: Mapping[str, Any]) -> tuple[list[CommitCandidate], list[str]
             if not isinstance(repo, str) or not repo.startswith("https://"):
                 continue
             norm_repo = normalize_repo_url(repo)
+            db_spec = rng.get("database_specific")
+            # Google's cve-osv-conversion maps CPE/description version ranges (e.g.
+            # "before 2.4.4") to release-tag commits and annotates `extracted_events`.
+            # Those commits are often version-bump/release merges whose parent already
+            # contains the actual security fix, so exact FIX commits/PRs take priority.
+            is_release_converted = isinstance(db_spec, Mapping) and bool(
+                db_spec.get("extracted_events")
+            )
+            bucket = release_candidates if is_release_converted else exact_candidates
             for event in rng.get("events", []) or []:
                 if isinstance(event, Mapping):
                     fixed = event.get("fixed")
                     if isinstance(fixed, str) and _HEX_SHA_RE.fullmatch(fixed.strip()):
-                        candidates.append(
+                        bucket.append(
                             CommitCandidate(
                                 repo_url=norm_repo,
                                 fix_commit=fixed.strip().lower(),
-                                source="osv",
+                                source="osv-release" if is_release_converted else "osv",
                                 reference_url=f"{norm_repo}/commit/{fixed.strip().lower()}",
                             )
                         )
+
     for ref in doc.get("references", []) or []:
         if isinstance(ref, Mapping) and isinstance(ref.get("url"), str):
             url = ref["url"].strip()
             refs.append(url)
+            if str(ref.get("type", "")).upper() == "FIX":
+                fix_refs.append(url)
             cand = extract_commit_from_url(url, source="osv")
             if cand is not None:
-                candidates.append(cand)
-    return candidates, refs
+                exact_candidates.append(cand)
+
+    return exact_candidates, release_candidates, fix_refs, refs
 
 
 def _parse_ghsa(docs: Any) -> tuple[list[CommitCandidate], list[str], dict[str, Any] | None, str | None]:
@@ -558,6 +577,33 @@ def resolve_cve(
     primary_source_url = f"https://osv.dev/vulnerability/{cve}"
     primary_license = "CC-BY-4.0"
     found_candidates: list[CommitCandidate] = []
+    release_fallback_candidates: list[CommitCandidate] = []
+    priority_fix_refs: list[str] = []
+
+    def _resolve_pr_refs(ref_urls: list[str]) -> list[CommitCandidate]:
+        pr_cands: list[CommitCandidate] = []
+        for owner, repo, pr_num, pr_url in _extract_github_pr_urls(ref_urls)[:3]:
+            api_url = f"https://api.github.com/repos/{owner}/{repo}/pulls/{pr_num}"
+            try:
+                pr_doc = fetch(api_url, gh_headers)
+            except (SSRFError, ResolutionError, jsonutil.StrictJsonError, OSError):
+                continue
+            if isinstance(pr_doc, Mapping):
+                merge_sha = pr_doc.get("merge_commit_sha")
+                if (
+                    pr_doc.get("merged") is True
+                    and isinstance(merge_sha, str)
+                    and _HEX_SHA_RE.fullmatch(merge_sha)
+                ):
+                    pr_cands.append(
+                        CommitCandidate(
+                            repo_url=f"https://github.com/{owner}/{repo}",
+                            fix_commit=merge_sha.lower(),
+                            source="github-pr",
+                            reference_url=pr_url,
+                        )
+                    )
+        return pr_cands
 
     for name, url, license_name, headers in sources:
         try:
@@ -573,7 +619,12 @@ def resolve_cve(
         source_html_url = url
 
         if name == "osv" and isinstance(doc, Mapping):
-            cands, refs = _parse_osv(doc)
+            exact_cands, rel_cands, fix_refs, refs = _parse_osv(doc)
+            cands = exact_cands
+            release_fallback_candidates.extend(rel_cands)
+            priority_fix_refs.extend(fix_refs)
+            if not cands and fix_refs:
+                cands = _resolve_pr_refs(fix_refs)
             source_advisory = dict(doc)
             source_html_url = f"https://osv.dev/vulnerability/{cve}"
         elif name == "ghsa":
@@ -599,8 +650,8 @@ def resolve_cve(
 
         if cands:
             found_candidates.extend(cands)
-            # Priority order: once a higher-priority authoritative source yields fix commits,
-            # prefer its advisory snapshot and stop querying lower-priority APIs.
+            # Priority order: once a higher-priority authoritative source yields exact fix
+            # commits/PRs, prefer its advisory snapshot and stop querying lower-priority APIs.
             if source_advisory is not None:
                 primary_advisory = source_advisory
                 primary_source_name = name
@@ -608,29 +659,13 @@ def resolve_cve(
                 primary_license = license_name
             break
 
-    # PR fallback: if no direct commit URL was found, inspect referenced GitHub PRs.
+    # PR fallback across all collected references when no direct commit URL was found.
     if not found_candidates and all_refs:
-        for owner, repo, pr_num, pr_url in _extract_github_pr_urls(all_refs)[:3]:
-            api_url = f"https://api.github.com/repos/{owner}/{repo}/pulls/{pr_num}"
-            try:
-                pr_doc = fetch(api_url, gh_headers)
-            except (SSRFError, ResolutionError, jsonutil.StrictJsonError, OSError):
-                continue
-            if isinstance(pr_doc, Mapping):
-                merge_sha = pr_doc.get("merge_commit_sha")
-                if (
-                    pr_doc.get("merged") is True
-                    and isinstance(merge_sha, str)
-                    and _HEX_SHA_RE.fullmatch(merge_sha)
-                ):
-                    found_candidates.append(
-                        CommitCandidate(
-                            repo_url=f"https://github.com/{owner}/{repo}",
-                            fix_commit=merge_sha.lower(),
-                            source="github-pr",
-                            reference_url=pr_url,
-                        )
-                    )
+        found_candidates.extend(_resolve_pr_refs(priority_fix_refs or all_refs))
+
+    # Last-resort fallback to OSV version-converted release tag commit if no exact fix commit/PR exists.
+    if not found_candidates and release_fallback_candidates:
+        found_candidates.extend(release_fallback_candidates)
 
     unique = deduplicate_candidates(found_candidates)
 

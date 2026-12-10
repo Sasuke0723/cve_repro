@@ -65,12 +65,16 @@ _RUNTIME_FUNC_PREFIXES: Final[tuple[str, ...]] = (
     "asan_",
     "_asan_",
 )
+_RUNTIME_SOURCE_PREFIXES: Final[tuple[str, ...]] = (
+    "/usr/include/",
+    "/usr/lib/",
+    "/usr/lib64/",
+    "/lib/",
+    "/lib64/",
+)
 _RUNTIME_SOURCE_MARKERS: Final[tuple[str, ...]] = (
     "compiler-rt/",
     "libsanitizer/",
-    "/usr/include/",
-    "/usr/lib/",
-    "/lib/",
     "<unknown>",
 )
 
@@ -182,6 +186,8 @@ def is_runtime_frame(frame: ASanFrame) -> bool:
     func = frame.function
     src = _normalize_path(frame.source)
     if func.startswith(_RUNTIME_FUNC_PREFIXES):
+        return True
+    if src.startswith(_RUNTIME_SOURCE_PREFIXES):
         return True
     if any(marker in src for marker in _RUNTIME_SOURCE_MARKERS):
         return True

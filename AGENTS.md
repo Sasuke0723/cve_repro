@@ -39,7 +39,7 @@
 - [docker/explore.Dockerfile](docker/explore.Dockerfile)、[docker/verify-c.Dockerfile](docker/verify-c.Dockerfile)、[docker/seccomp-default.json](docker/seccomp-default.json)；
 - [skills/c-cpp-repro/CLAUDE.md](skills/c-cpp-repro/CLAUDE.md) 与 [skills/c-cpp-repro/SKILL.md](skills/c-cpp-repro/SKILL.md)。
 
-**下一步任务**：可选用 `repro run --cve CVE-2022-23852` 做真实 `libexpat`（M2）全自动端到端实测，随后进入 [docs/plan.md](docs/plan.md) 的 **Phase 3**（构建 15–30 个真实 C/C++ CVE 评测集与 `repro eval` 漏斗评测报告）。
+**下一步任务**：进入 [docs/plan.md](docs/plan.md) 的 **Phase 3**（构建 15–30 个真实 C/C++ CVE 评测集与 `repro eval` 漏斗评测报告）。
 
 ## 4. 本地开发与验证命令
 

@@ -242,7 +242,7 @@ Stage 2 所有构建、fuzz 与回放容器必须强制以下参数（且退出�
 
 **Phase 2 完成标准（DoD）**：
 - [x] 全部 5 项核心能力通过单元与真实 Docker 隔离集成测试（含 L1 UBSan、`llvm-cov` 覆盖率探针、L3 `--network none` 回环 C/S `timeout_diff`、`apt_packages` 缓存镜像层、Stage 2 断网 libFuzzer 接力 M3 闭环及真实 CVE 自动解析）；
-- [ ] 可选追加真实施工验收：用 `repro run --cve CVE-2022-23852` 对真实 `libexpat`（M2）及真实无 PoC 案例跑全自动 Stage 1+2 端到端实测。
+- [x] **实测验收 M2**：单命令零提示 `repro run --cve CVE-2022-23852` 自动解析 `libexpat` PR #550（`8fb2211e` vs `178d26f5`），全自动达成 `verdict=REPRODUCED`（UBSan `signed integer overflow`，归因 `expat/lib/xmlparse.c:2070` `XML_GetBuffer`，双版本编译严格等价、六次回放全通过），离线证据包 32 文件核验与 1 字节篡改拦截均通过，退出后容器零残留。
 
 ---
 
