@@ -39,9 +39,73 @@ description: Reproduce a real C/C++ open-source CVE from two pinned commits (vul
    offline fuzzing.
 
 ## 4. Deliver `candidate/`
+
 Write `candidate/candidate.json` (schema version `1`) alongside all referenced
 relative files (`repo.bundle`, `fix.patch`, `advisory.json`, optional
 `harness.c`, `inputs/normal.*`, `inputs/candidate.*` or `inputs/seed_corpus/*`).
+
+Minimal valid `candidate/candidate.json` example (`mode: "fixed"`, `entry_level: "L2"`):
+
+```json
+{
+  "schema_version": 1,
+  "cve_id": "CVE-2019-13224",
+  "case_id": "oniguruma-cve-2019-13224",
+  "mode": "fixed",
+  "runtime": "c",
+  "entry_level": "L2",
+  "repository": {
+    "origin": "https://github.com/kkos/oniguruma",
+    "bundle": "repo.bundle",
+    "bundle_digest": "sha256:<64-hex>",
+    "vulnerable_commit": "<40-hex>",
+    "fixed_commit": "<40-hex>",
+    "patch": "fix.patch",
+    "patch_digest": "sha256:<64-hex>",
+    "source_path": "src/regparse.c"
+  },
+  "advisory": {
+    "path": "advisory.json",
+    "digest": "sha256:<64-hex>",
+    "source_url": "https://osv.dev/vulnerability/CVE-2019-13224",
+    "license": "CC-BY-4.0",
+    "permitted_uses": ["reproduction"]
+  },
+  "environment": {
+    "apt_packages": [],
+    "env": {"CC": "clang"}
+  },
+  "build_spec": {
+    "kind": "cmake",
+    "source_tree": true,
+    "configure": ["cmake", "-S", ".", "-B", "build", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+    "build": ["cmake", "--build", "build"],
+    "env": {"CC": "clang"},
+    "outputs": ["repro_bin"],
+    "declared_compile_flags": ["-fsanitize=address", "-g", "-O1", "-fno-omit-frame-pointer"]
+  },
+  "entry": {
+    "harness": "harness.c",
+    "target_binary": "repro_bin"
+  },
+  "inputs": {
+    "normal": "inputs/normal.txt",
+    "candidate": "inputs/candidate.bin"
+  },
+  "oracle": {
+    "kind": "asan",
+    "expected_signature": {
+      "error": "heap-use-after-free",
+      "function": "onig_new_deluxe",
+      "source": "src/regparse.c"
+    }
+  }
+}
+```
+
+For `mode: "guided"`, replace `inputs.candidate` with a non-empty
+`"seed_corpus": ["inputs/seed_0.bin", ...]` and optional
+`"exploration": {"max_fuzz_seconds": 300, "max_total_seconds": 900}`.
 
 Before finishing:
 1. Ensure all paths in `candidate.json` are relative, contain no symlinks, and

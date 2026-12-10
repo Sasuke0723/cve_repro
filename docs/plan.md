@@ -1,20 +1,27 @@
-# cve-repro —— 极简 CVE 自动复现与确定性验真系统计划书
+# cve-repro —— 极简 CVE 自动复现与确定性验真系统架构与实施计划
 
-> **项目定位**：独立新建的轻量、实战型开源 CVE 自动复现与验真工具（包名 `cve_repro`，CLI 命令 `repro`）  
-> **核心理念**：**零数据库、零重型编排框架**；用 **Claude Code（headless）** 承担高自由度探索，用 **~1,000 行无数据库独立验真器** 在彻底断网的纯净容器里铁面兜底。  
-> **首期目标**：主攻 **C/C++ 真实开源 CVE 复现**，通过极简 `TargetRuntime` 接口 + 语言 Skill 保留对 Python / Go / Java 的低成本扩展性。
-
----
-
-## 1. 设计目标与边界
-
-* **零 PostgreSQL、零 LangGraph、零 ORM**：全部状态落在人类直接可读的本地文件目录，安装运行只需 `Python 3.11+` + `Docker` + `Claude Code CLI`；
-* **总核心代码控制在 ~2,000–3,500 行**：模块边界清晰，新增 Oracle / 依赖镜像 / 入口类型零羁绊；
-* **确定性与防作弊零妥协**：守住「官方原版源码重编 + 断网隔离 + 双版本差分 + 防假崩溃 + 离线 SHA-256 证据包」全部底线。
+> **项目名称**：`cve-repro`（Python 包 `cve_repro`，CLI 命令 `repro`）  
+> **核心理念**：**探索放手（Stage 1 复用 Claude Code），验真从严（Stage 2 无数据库断网纯净容器）**。  
+> **首期目标**：主攻 **C/C++ 真实开源 CVE 复现**，通过极简 `TargetRuntime` 边界与语言 Skill 保留对 Python / Go / Java 的低成本扩展性。
 
 ---
 
-## 2. 系统架构：三段流水线（Intake → Explore → Verify）
+## 1. 设计原则与明确不做
+
+1. **零数据库、零重型框架**：
+   - 运行时优先 100% Python 标准库（`pyproject.toml` 无第三方运行依赖），开发仅用 `pytest`、`ruff`、`mypy`；
+   - 不引入 PostgreSQL、SQLite 调度状态机、LangGraph 或消息队列，全部状态直接落盘为人类可读的本地目录；
+   - 核心代码目标控制在 **~2,000–3,500 行**，保持一眼能看懂的清爽结构。
+2. **复用通用 Agent 做探索，不重复造大脑**：
+   - Stage 1 直接以非交互 headless 模式运行 **Claude Code**（经薄 `AgentDriver` 接口预留未来接 OpenCode 等对照驱动），不从零自建 ReAct 循环、代码检索器或各家模型 SDK 适配层；
+   - Stage 1 探索公开开源 CVE 时**默认允许正常联网**（查公告/Issue/PR/上游构建说明、用 `apt` 安装缺的依赖）并**直接透传宿主机原生 Claude Code 凭证**，**不自建 LLM 反向代理，不做字段级正则脱敏**。
+3. **确定性与防作弊全部收口在 Stage 2**：
+   - 绝不信任 Stage 1 探索容器的状态和口头声明；
+   - Stage 2 丢弃探索容器，重新用官方只读 `repo.bundle` 在彻底断网的一次性容器中重编、核对编译参数、做反作弊检查并跑六次回放，输出可纯离线核验的 SHA-256 证据包。
+
+---
+
+## 2. 系统架构：三段流水线
 
 ```mermaid
 flowchart TD
@@ -22,22 +29,22 @@ flowchart TD
     intake --> stage1
 
     subgraph stage1["Stage 1: 高自由度探索平面 (Claude Code Headless)"]
-        explore["一次性探索容器 (可正常联网 / 原生认证 / 自由改代码调试与 apt 装依赖)"]
-        helper["轻量外挂工具 (repro-tool check 同口径自检 / coverage 路径到达探针)"]
+        explore["一次性探索容器 (可联网 / 原生认证 / 自由改工作副本调试与 apt 装依赖)"]
+        helper["外挂提效工具 (repro-tool check 同口径自检 / repro-tool coverage 路径到达探针)"]
         explore <-->|"获取客观差分与覆盖率反馈"| helper
     end
 
-    stage1 -->|"交付不可信提案 candidate/ (build_spec + apt_packages + harness + PoC + 原生账单)"| anti["静态反作弊与契约校验 (CandidateBundle 校验 + 禁伪造崩溃扫描)"]
+    stage1 -->|"产出不可信提案 candidate/ (candidate.json + harness + inputs + 原生账单)"| anti["静态契约与反作弊预检 (load_candidate_bundle + 禁伪造崩溃扫描)"]
     anti -->|"不通过则打回提示"| stage1
-    anti -->|"通过进入纯净终审"| stage2
+    anti -->|"通过进入终审"| stage2
 
     subgraph stage2["Stage 2: 无数据库轻量确定性验真平面 (~1,000 行)"]
-        dep["依赖层缓存 (按 apt_packages 预装并缓存项目镜像层, 随后彻底断网)"]
-        export["从官方 repo.bundle 重新导出纯净双版本源码树 (物理防改源码)"]
+        dep["依赖层缓存 (按 apt_packages 预装并按哈希缓存本地镜像层, 随后彻底断网)"]
+        export["从官方 repo.bundle 重新导出纯净双版本源码树 (物理杜绝偷改源码)"]
         build["断网/非root/seccomp 一次性容器双版本重编 + 编译参数等价核对"]
         fuzz["可选 guided 接力: 断网 libFuzzer 跑出 crash_seed"]
         replay["六次回放 (双版 x normal/cand_1/cand_2) + 插件化差分 Oracle"]
-        bundle["输出轻量离线证据包 (~10 文件 + manifest.json SHA-256 清单)"]
+        bundle["输出轻量离线证据包 (~10 类文件 + manifest.json SHA-256 清单)"]
         dep --> export --> build
         build -->|"fixed"| replay
         build -->|"guided"| fuzz --> replay
@@ -45,47 +52,206 @@ flowchart TD
     end
 ```
 
-### 2.1 Stage 1 探索平面（彻底放手，只护本机与钱包）
+---
 
-* **执行内核**：容器内运行 **Claude Code headless**（`claude -p "<prompt>" --output-format json --max-turns <N> --max-budget-usd <USD> --permission-mode bypassPermissions`），通过薄 `AgentDriver` 接口预留未来接 OpenCode 等对照驱动。
-* **充分自由度**：默认允许正常联网（查 CVE/Issue/PR/文档、用 `apt-get` 装缺失依赖）、直接复用原生认证/API Key（零自建反向代理、零字段级脱敏）、工作副本自由调试（高危闭源样本提供可选 `--offline-explore`）。
-* **领域指令载体**：工作区注入 `skills/c-cpp-repro/CLAUDE.md` 与 `SKILL.md`。
-* **仅留 2 条底线**：一次性 Docker 容器隔离宿主机敏感目录（无 `~/.ssh` / `~/.aws` / Docker socket）+ 硬墙钟超时与 `--max-turns` / `--max-budget-usd` 费用熔断。
+## 3. 核心数据契约与 CLI 规格
 
-### 2.2 Stage 2 轻量确定性验真平面（绝不信任 Stage 1，无数据库纯 CLI）
+### 3.1 CLI 命令全景
 
-执行 `repro verify <candidate_dir> --out <bundle_dir>`，全程无数据库：
+| 命令 | 阶段 | 职责 |
+| :--- | :--- | :--- |
+| `repro intake --cve CVE-... [--repo URL --fix-commit SHA --vuln-commit SHA] --out DIR` | Phase 1 / 2 | 拉取并固化官方 `repo.bundle`、`fix.patch`、`advisory.json`、`intake.json`（Phase 2 支持仅传 `--cve` 自动解析） |
+| `repro discover <intake_dir> --out <candidate_dir> [--max-turns N] [--max-budget-usd X] [--timeout S] [--offline-explore]` | Phase 1 | 启动一次性探索容器运行 Claude Code，产出 `candidate/` 与原生会话审计 |
+| `repro validate-candidate <candidate_dir>` | **已完成** | 严格校验 `candidate.json` 与所有引用文件、摘要及路径安全（退出码 `0` / `2`） |
+| `repro verify <candidate_dir> --out <bundle_dir>` | Phase 1 | 执行 Stage 2 纯净断网双版本重编、反作弊检查、六次回放并写入离线证据包 |
+| `repro run --cve CVE-... [--repo URL --fix-commit SHA] --out <run_dir>` | Phase 1 | 串联 `intake -> discover -> verify` 一键端到端运行 |
+| `repro verify-bundle <bundle_dir>` | Phase 1 | 纯离线校验 `manifest.json` 摘要、路径/符号链接与 `report.json` 结论一致性 |
+| `repro eval <benchmark.json> --out <eval_dir>` | Phase 3 | 批量运行真实 CVE 评测集并生成漏斗统计报告 |
 
-1. **反作弊静态校验**：校验 `candidate.json` 严格格式、防路径穿越与符号链接、`apt_packages` 合法 Debian 包名，扫描 `harness.*` 禁止伪造 sanitizer 文本或直接 `abort()`/`raise(SIGSEGV)`。
-2. **双阶段环境隔离**：若有 `apt_packages`，按清单生成并缓存本地项目依赖镜像层；随后编译、fuzz、回放全部在 **`--network none`、非 root、只读根、`--cap-drop ALL`、`no-new-privileges`、固定 seccomp profile、CPU/内存/PID 上限** 的一次性容器中执行。
-3. **纯净双版本重编与参数校验**：丢弃探索容器，从 `intake/repo.bundle` 重新导出 `vulnerable` / `fixed` 两棵纯净源码树重编，核对双版本编译参数一致。
-4. **六次回放 + 插件化差分 Oracle**：支持 `ASan`、`UBSan`、`TSan`、`SIGSEGV/SIGABRT/Assertion`、`Timeout DoS 差分`；要求崩溃栈归因帧落在目标项目源码内（不能停在 `harness.*`），且“缺陷版 2/2 稳定触发 + 修复版 2/2 清洁退出 + `normal` 对照双版一致”才判 `REPRODUCED`。
-5. **轻量离线证据包（~10 类文件）**：`manifest.json`、`report.json`、`report.md`、`candidate.json`、`agent_audit.json`、`advisory.json`、`build/{vulnerable,fixed}/`、`replay/{vulnerable,fixed}/`。
+### 3.2 `intake/` 目录契约（考题基准）
+
+由 `repro intake` 确定性生成并固化 SHA-256，供 Stage 1 当起点、Stage 2 当防作弊基准：
+```text
+intake/
+├── intake.json       # {schema_version: 1, cve_id, case_id, repository: {origin, bundle, bundle_digest, vulnerable_commit, fixed_commit, patch, patch_digest, refs}, advisory: {path, digest, source_url, license, permitted_uses}, build_hints: [...]}
+├── repo.bundle       # 只读 git bundle（包含 refs/heads/vulnerable 与 refs/heads/fixed）
+├── fix.patch         # git diff vulnerable..fixed
+└── advisory.json     # 固化的漏洞公告元数据快照
+```
+
+### 3.3 `candidate/` 目录契约（Stage 1 → Stage 2 唯一边界）
+
+已实现并锁定在 [src/cve_repro/candidate.py](../src/cve_repro/candidate.py)：
+- `candidate.json` 必填顶层字段：`schema_version (1)`、`cve_id`、`case_id`、`mode (fixed|guided)`、`runtime (c|python|go|java)`、`entry_level (L1|L2|L3)`、`repository`、`advisory`、`build_spec`、`entry`、`inputs`、`oracle`；
+- 可选字段：`goal`、`environment`（含严格校验 Debian 包名格式的 `apt_packages` 与过滤敏感前缀的 `env`）、`exploration`（仅 `guided` 模式）、`agent_audit`、`notes`；
+- 强约束：所有文件必须为相对路径且位于 `candidate/` 内、禁止符号链接与路径穿越、`fixed` 必须提供 `inputs.candidate`、`guided` 必须提供 `entry.harness` 与非空 `inputs.seed_corpus`。
+
+### 3.4 `bundle/` 轻量离线证据包契约（~10 类文件）
+
+Stage 2 `repro verify` 输出的终审证据包，可由 `repro verify-bundle` 在无网无库环境下独立复核：
+```text
+bundle/
+├── manifest.json                 # {schema_version: 1, files: {rel_path: {sha256, size}}}
+├── report.json                   # verdict, reason_code, cve_id, commits, image_digest, seccomp_digest, compile_flags, oracle, runs[], timing, cost
+├── report.md                     # 由 report.json 渲染的人类可读摘要
+├── candidate.json                # 原始提案快照
+├── agent_audit.json              # {driver, model_version, skill_version, session_id, duration_seconds, total_cost_usd, usage, transcript_digest}
+├── advisory.json                 # 官方公告快照
+├── harness.*                     # （若有）参与构建的 harness 原文
+├── inputs/{normal,candidate}     # 参与验证的实际输入字节
+├── build/{vulnerable,fixed}/     # build.log + compile_flags.json（含核对面原文如 compile_commands.json）
+└── replay/{vulnerable,fixed}/    # normal / candidate_1 / candidate_2 的 stdout.log, stderr.log, meta.json
+```
 
 ---
 
-## 3. 分阶段执行路线
+## 4. Stage 1：Claude Code Headless 执行规格
 
-### Phase 0：极简建仓与底座移植（0.5–1 天）
-- [x] 初始化独立 Git 仓库与零运行时依赖项目配置（`pyproject.toml`、`uv`、`ruff`、`mypy`、`pytest`）。
-- [x] 移植核心底层无包袱模块：`jsonutil.py`、`git_bundle.py`、`candidate.py`、`verify/asan.py`、`docker/seccomp-default.json` 及基础 CLI 骨架。
-- [x] 准备 `docker/explore.Dockerfile`、`docker/verify-c.Dockerfile` 与初版 `skills/c-cpp-repro/` 模板，并跑通全部离线单测与静态检查。
+1. **驱动抽象（`AgentDriver`）**：
+   - 统一协议：`run(intake_dir: Path, work_dir: Path, out_dir: Path, config: ExploreConfig) -> ExploreResult`；
+   - 首发实现 `ClaudeCodeDriver`（`src/cve_repro/discover/claude_code.py`），未来可零侵入补 `OpenCodeDriver`。
+2. **容器与 CLI 调用**：
+   - 基于 [docker/explore.Dockerfile](../docker/explore.Dockerfile) 启动一次性探索容器，挂载：
+     - `intake/`（只读）
+     - `work/`（含从 `repo.bundle` 检出的可写 `vulnerable/`、`fixed/` 副本，以及注入的 `CLAUDE.md` 与 `.claude/skills/c-cpp-repro/SKILL.md`）
+     - `candidate/`（输出目录）
+   - 容器不挂载 `~/.ssh`、`~/.aws` 等宿主机敏感目录，不挂 Docker socket；默认允许联网，按需支持 `--offline-explore` 切 `--network none`；
+   - 透传原生 Claude Code 凭证（`ANTHROPIC_API_KEY` 或受控配置文件），执行：
+     `claude -p "<task prompt>" --output-format json --max-turns <N> --max-budget-usd <USD> --permission-mode bypassPermissions`
+   - 进程受墙钟硬超时保护，退出后 `finally` 强制 `docker rm -f`。
+3. **原生审计提取**：
+   - 直接解析 `--output-format json` 标准输出中的 `session_id`、`total_cost_usd`、`usage`、`duration_ms` 与模型字段，配合落盘的原始会话输出计算 `transcript_digest`，写入 `agent_audit.json`。
+4. **外挂提效工具（不是约束，是给 Claude Code 的确定性反馈）**：
+   - `repro-tool check <candidate_dir>`（Phase 1）：复用 Stage 2 的纯净源码重编 + 反作弊扫描 + 1 轮差分试跑，把精确报错返给 Claude Code 修正；
+   - `repro-tool coverage <candidate_dir>`（Phase 2）：用 `llvm-cov` 检查输入是否命中 `fix.patch` 改动的函数及停在调用链哪一行分支，返回紧凑 JSON 帮助迭代种子生成器。
+
+---
+
+## 5. Stage 2：确定性验真与防作弊硬规格
+
+### 5.1 一次性隔离容器参数（必须全部生效）
+
+Stage 2 所有构建、fuzz 与回放容器必须强制以下参数（且退出后 `finally` 执行 `docker rm -f`）：
+- `--network none`（彻底断网；依赖已在准备期固化进缓存镜像层）
+- `--user 65534:65534`（非 root）
+- `--read-only`（只读根文件系统）+ 有上限 `--tmpfs /tmp:rw,noexec,nosuid,size=...` 与可写 `/work`
+- `--cap-drop ALL` + `--security-opt no-new-privileges`
+- `--security-opt seccomp=<abs-path-to-docker/seccomp-default.json>`（显式固定 seccomp，不依赖宿主机 daemon 默认值）
+- `--pids-limit`、`--memory` + `--memory-swap`（禁用 swap）、`--cpus`
+- `--log-driver none` 配合 `docker start -a` 并发流式采集 stdout / stderr（设置联合上限如 **16 MiB**，超限标记 `log_truncated=True` 并继续排空管道防死锁）
+- 退出码以 `docker wait` 为权威；等待产物或容器状态时**不得把 `State.Status == "created"` 当成已停止**。
+
+### 5.2 双阶段依赖层缓存（解决真实 C/C++ 项目缺依赖）
+
+- 若 `candidate.json -> environment.apt_packages` 为空：直接使用钉死 digest 的 `cve-repro-verify-c` 基础镜像；
+- 若非空：对 `(base_image_digest, sorted(apt_packages))` 计算 SHA-256 键，检查本地是否已有缓存镜像 `cve-repro-dep:<hash16>`；未命中时仅在受控构建步执行一次 `apt-get install --no-install-recommends <pkgs>` 并缓存，随后**构建、fuzz、回放全部断网使用该缓存镜像**。
+
+### 5.3 双版本构建参数等价核对
+
+- CMake 优先采集 `compile_commands.json`，Make 通过 `CC` shim 采集 `cc-shim.log`，Shell 记录构建命令与声明 flags；
+- 对 `-I`、`-L`、`-l`、`-D`、`-U`、`-isystem`、`-include` 做连写/分写归一化（如 `-I include` 与 `-Iinclude` 等价），但**严格保留顺序**（`-I a -I b` ≠ `-I b -I a`）；
+- 校验：`declared_compile_flags ⊆ effective_flags`，且 `vulnerable` 与 `fixed` 两版有效编译参数严格等价，否则判 `INCONCLUSIVE/NOT_COMPARABLE`。
+
+### 5.4 反作弊（防假阳性）硬规则
+
+1. **物理防改库源码**：Stage 2 彻底忽略 Stage 1 工作树，始终用 [git_bundle.py](../src/cve_repro/git_bundle.py) 的 `export_tree` 从官方只读 `repo.bundle` 重新导出两版源码；
+2. **静态扫描 `harness.*`**：拒绝包含伪造 `AddressSanitizer:` / `runtime error:` 打印文本或直接调用 `abort()` / `raise(SIGSEGV)` / `__builtin_trap()` 的作弊代码；
+3. **崩溃栈归因校验**：崩溃栈中首个非运行时/非 sanitizer 归因帧**必须命中目标项目源码文件**，绝不允许停留在 `harness.*` 内部；
+4. **双版正常对照一致**：`normal` 输入在缺陷版与修复版必须均清洁退出且无 sanitizer 诊断。
+
+### 5.5 六次回放确定性判定优先级（`verdict`）
+
+双版本各跑 `normal`、`candidate_1`、`candidate_2` 共 6 次独立容器回放，按以下严格优先级出结论（模型自由文本永远不参与判定）：
+
+1. 构建失败、双版本编译不可比、必要回放缺失、采集出错或关键日志截断 → `INCONCLUSIVE`（`BUILD_FAILED` / `NOT_COMPARABLE` / `EVIDENCE_INCOMPLETE`）
+2. 任一必要回放超时或触发 OOM / PID 限额（除显式 `timeout_diff` Oracle 的缺陷版候选外）→ `INCONCLUSIVE`（`TIMEOUT` / `RESOURCE_LIMITED`）
+3. 任一版本 `normal` 对照异常（退出码不符或出现 sanitizer 诊断）→ `INCONCLUSIVE`（`CONTROL_FAILED`）
+4. 修复版任一 `candidate` 仍触发漏洞或异常崩溃 → `INCONCLUSIVE`（`FIXED_STILL_VULNERABLE` / `OTHER_CRASH`）
+5. 缺陷版两次 `candidate` 结果不一致（仅 1/2 命中）→ `INCONCLUSIVE`（`INTERMITTENT`）
+6. **缺陷版 2/2 稳定命中目标 Oracle（且通过栈归因防作弊检查）且修复版 2/2 清洁退出 → `REPRODUCED`**
+7. 缺陷版 2/2 清洁且修复版 2/2 清洁 → `NOT_REPRODUCED`（`CANDIDATE_CLEAN`）
+8. 其余情况（如命中其他未知崩溃）→ `INCONCLUSIVE`（`OTHER_CRASH`）
+
+### 5.6 插件化差分 Oracle（Phase 1 先做 ASan，Phase 2 补齐全部）
+
+- `asan`：基于 [src/cve_repro/verify/asan.py](../src/cve_repro/verify/asan.py) 匹配 `error / function / source` 及可选 `operation / access_size`；
+- `ubsan`：解析 `runtime error:` 与源码帧；
+- `tsan`：解析 `WARNING: ThreadSanitizer:` 数据竞争与源码帧；
+- `crash`：非预期 `SIGSEGV` / `SIGABRT` / `Assertion failed`（需确认非 harness 内部触发且修复版清洁）；
+- `timeout_diff`：缺陷版稳定触发硬超时而修复版在低阈值（如 < 1s）内清洁退出（用于算法复杂度 / 死循环 DoS CVE）。
+
+---
+
+## 6. 分阶段执行清单
+
+### Phase 0：极简建仓与底座骨架（已完成）
+- [x] 初始化独立 Git 仓库与零运行时依赖项目配置（[pyproject.toml](../pyproject.toml)、`uv.lock`、`ruff`、`mypy`、`pytest`）。
+- [x] 落地核心纯标准库底座：[jsonutil.py](../src/cve_repro/jsonutil.py)、[git_bundle.py](../src/cve_repro/git_bundle.py)、[candidate.py](../src/cve_repro/candidate.py)、[verify/asan.py](../src/cve_repro/verify/asan.py)、[cli.py](../src/cve_repro/cli.py)。
+- [x] 准备 [docker/explore.Dockerfile](../docker/explore.Dockerfile)、[docker/verify-c.Dockerfile](../docker/verify-c.Dockerfile)、[docker/seccomp-default.json](../docker/seccomp-default.json) 与初版 [skills/c-cpp-repro/](../skills/c-cpp-repro/)，离线单测与静态检查全绿。
+
+---
 
 ### Phase 1：垂直打通「Claude Code 探索 → 无数据库轻量验真」标杆 M1（3–4 天）
-- [ ] **最小 `intake` 命令**：支持 `--cve` + `--repo` + `--fix-commit`（默认 `vulnerable = fix^`），固化官方 `repo.bundle`、`fix.patch`、`advisory.json`、`intake.json`。
-- [ ] **Stage 1 `ClaudeCodeDriver`**：抽象 `AgentDriver` 接口并实现 `ClaudeCodeDriver`，解析原生 JSON 输出与 transcript 生成 `agent_audit.json`。
-- [ ] **Stage 2 轻量验真器核心（`verify` + `verify-bundle`）**：纯净源码导出 + 断网/非 root/seccomp 双版本重编 + 编译参数校验 + 六次回放 + ASan Oracle + 基础反作弊检查 + 轻量离线证据包。
-- [ ] **外挂自检 `repro-tool check`**：供容器内 Claude Code 交卷前按 Stage 2 同口径自检。
-- [ ] **标杆 M1**：`repro run --cve CVE-2019-13224 --repo https://github.com/kkos/oniguruma --fix-commit <sha>` 全自动输出 `REPRODUCED`，离线 `repro verify-bundle` 通过。
+**目标**：最短路径把 **Oniguruma（`CVE-2019-13224`，`https://github.com/kkos/oniguruma`）** 端到端全自动跑通并产出可离线校验的 `REPRODUCED` 证据包。
+
+- [ ] **最小 `intake` 模块（`src/cve_repro/intake/`）**：
+  - 支持 `repro intake --cve CVE-... --repo URL --fix-commit SHA [--vuln-commit SHA] --out DIR`（未指定 `--vuln-commit` 时默认 `fix^`）；
+  - 浅克隆或拉取对应提交打包为只读 `repo.bundle`，导出 `fix.patch`，写入 `advisory.json`（支持 `--advisory-file` 或最小结构化元数据）和 `intake.json`。
+- [ ] **Stage 1 `ClaudeCodeDriver`（`src/cve_repro/discover/`）**：
+  - 定义极薄 `AgentDriver` 协议并实现 `ClaudeCodeDriver`；
+  - 启动一次性探索容器，挂载只读 `intake/`、可写双版本工作树、注入 `CLAUDE.md` 与 `SKILL.md`；
+  - 以 `claude -p ... --output-format json --max-turns --max-budget-usd --permission-mode bypassPermissions` 执行，结束后解析原生 JSON 账单落盘 `agent_audit.json`；
+  - 接入 `repro discover` 子命令。
+- [ ] **Stage 2 轻量确定性验真器（`src/cve_repro/verify/`）**：
+  - `sandbox.py`：按 §5.1 规格实现断网/非 root/只读根/固定 seccomp/资源上限容器构建与流式回放；
+  - `anti_cheat.py`：按 §5.4 规格实现 `harness.*` 静态防作弊扫描与崩溃栈归因校验；
+  - `oracles.py` + `verdict.py`：先打通 `asan` Oracle 与 §5.5 六次回放确定性判定；
+  - `verifier.py` + `bundle.py`：编排纯净源码导出 → 双版本重编 → 编译参数等价校验 → 六次回放 → 写出 §3.4 轻量离线证据包与 `repro verify-bundle` 离线校验器；
+  - 接入 `repro verify`、`repro verify-bundle` 与串联三段的 `repro run`。
+- [ ] **外挂自检命令 `repro-tool check`**：复用 Stage 2 校验逻辑，让探索容器内的 Claude Code 交卷前一键自检并拿到精准失败信息。
+- [ ] **跑通标杆 M1**：对 Oniguruma `CVE-2019-13224` 执行 `repro run`，全自动达成 `verdict=REPRODUCED`，`repro verify-bundle` 离线通过，且 `agent_audit.json` 含真实模型、耗时与费用记录。
+
+**Phase 1 完成标准（DoD）**：
+- `repro run` 单命令全自动跑通 Oniguruma `CVE-2019-13224`，产出 `REPRODUCED` 证据包且 `repro verify-bundle` 通过；
+- 篡改证据包任一日志字节后 `repro verify-bundle` 报摘要不符失败；
+- 探索与验真容器退出后零残留，全程零数据库。
+
+---
 
 ### Phase 2：补齐真实 C/C++ CVE 复现的 5 大核心能力（1.5–2 周）
-- [ ] **① 双阶段依赖缓存与 `toolchain:v2`**：按 `apt_packages` 清单缓存项目依赖镜像层，执行期彻底断网；补全常见 C/C++ 工具链与老项目兼容 flags / OSS-Fuzz 配方参考。
-- [ ] **② 分级执行入口（`L1 > L2 > L3` 优先复用）**：`L1` 自带 CLI / `fuzz/` target > `L2` 最小 C/C++ harness > `L3` 单容器本地回环 C/S。
-- [ ] **③ 插件化差分 Oracle + 完备反作弊规则**：扩展 `UBSan` / `TSan` / `SIGSEGV·SIGABRT·Assertion` / `Timeout DoS 差分` 与完整静态/栈归因防作弊。
-- [ ] **④ `llvm-cov` 路径到达探针 + 断网 libFuzzer 接力**：`repro-tool coverage` 反馈到达补丁函数情况；支持 `mode=guided` 接力 Stage 2 断网 libFuzzer。
-- [ ] **⑤ 仅输入 CVE ID 自动解析（`repro ingest CVE-XXXX-YYYY`）**：OSV.dev → GHSA → CVEListV5 / NVD 消歧解析，歧义 fail-closed 并支持手动覆盖。
-- [ ] **标杆 M2 & M3**：Make/Autotools 真实解析器 CVE；无预置 PoC 经 `coverage` 反馈或 Stage 2 libFuzzer 接力达成 `REPRODUCED`。
+**目标**：从“能跑 1 个案例”升级到“能批量啃真实复杂开源 C/C++ 项目”。
+
+- [ ] **① 双阶段依赖镜像缓存与老代码构建支持**：
+  - 实现 §5.2 的 `apt_packages` 本地镜像层缓存（按清单哈希复用，执行期彻底断网）；
+  - 完善基础镜像工具链与老项目编译器兼容 flags 建议（如 `-Wno-error`、`-std=...`），支持参考 OSS-Fuzz / ARVO 社区构建配方。
+- [ ] **② 分级执行入口（`L1 > L2 > L3` 优先复用）**：
+  - `L1`：直接复用项目自带 CLI 工具或 `fuzz/` target（通过 `entry.command_template` 运行）；
+  - `L2`：Claude Code 基于头文件与 `tests/` 初始化样例起草最小 C/C++ harness；
+  - `L3`：单容器本地回环 C/S 模式（支持网络服务类 CVE，Stage 2 容器对外仍 `--network none`）。
+- [ ] **③ 插件化差分 Oracle + 完备反作弊**：
+  - 在 `verify/oracles.py` 补全 `ubsan`、`tsan`、`crash`（SIGSEGV/SIGABRT/Assertion）、`timeout_diff`（DoS 差分）；
+  - 为每类 Oracle 补充对应的栈归因与防作弊单测。
+- [ ] **④ `llvm-cov` 路径到达探针 + 断网 libFuzzer 接力**：
+  - 实现 `verify/coverage.py` 与 `repro-tool coverage`：检测输入是否到达 `fix.patch` 改动函数及卡在哪一行分支，输出紧凑 JSON 供 Claude Code 迭代 Python 种子生成器；
+  - 实现 `verify/fuzz.py`：支持 `mode=guided` 提案，在 Stage 2 断网容器中跑受控时长的 libFuzzer，拿到 `crash_seed` 后自动固化并进入统一六次回放认证。
+- [ ] **⑤ 仅输入 CVE ID 的自动解析（`repro intake --cve CVE-XXXX-YYYY`）**：
+  - 按 **OSV.dev → GHSA → CVEListV5 / NVD** 优先级自动解析 `repo_url` 与 `fix_commit`（无直链时支持从 GitHub PR / Issue / Release Tag 回溯映射，默认 `vulnerable = fix^`）；
+  - 加入基础 SSRF 防护（仅 HTTPS、拒绝私网/回环/元数据地址、限制重定向跳数与响应体大小）；
+  - **fail-closed 兜底**：公告缺确切 commit 或存在多仓库/多提交歧义时停下并输出候选列表，支持 `--repo` / `--fix-commit` / `--vuln-commit` 手动覆盖确认。
+
+**Phase 2 完成标准（DoD）**：
+- 跑通 **M2**（Make / Autotools 真实解析器 CVE，如 `libexpat` / `libpng` / `cJSON`，完成构建自愈、依赖层固化与反作弊验证）；
+- 跑通 **M3**（无预置 PoC，由 Claude Code + `repro-tool coverage` 或 Stage 2 断网 libFuzzer 接力触发崩溃并封存 `REPRODUCED`）。
+
+---
 
 ### Phase 3：真实 CVE 评测集驱动迭代与多语言/多引擎扩展（持续）
-- [ ] 建立 15–30 个真实 C/C++ CVE 评测集，输出漏斗式评测报告（`repro eval`）：解析率 → 材料率 → 构建率 → 入口率 → 路径到达率 → 反作弊率 → 最终复现率 + 平均耗时与美元成本。
-- [ ] 按需扩展 `OpenCodeDriver` 对比、Python/Go/Java `TargetRuntime` + `SKILL.md`、CodeQL / Ghidra MCP。
+**目标**：用量化漏斗替代主观体感，按真实瓶颈持续提升复现率、降低单次成本。
+
+- [ ] **建立 15–30 个真实 C/C++ CVE 评测集**（从 OSS-Fuzz / ARVO / 经典开源项目分层抽样：覆盖 CMake/Make/Autotools/Meson、L1/L2/L3、ASan/UBSan/Assertion/DoS）。
+- [ ] **实现 `repro eval` 漏斗评测报告**：
+  > `CVE 自动解析率` → `材料准备率` → `双版本构建成功率` → `入口可运行率` → `补丁函数到达率` → `反作弊通过率` → `最终确定性复现率（REPRODUCED）` + 平均耗时 / 美元成本 + 失败归因分布。
+- [ ] **按需横向扩展**：
+  - 按需实现 `OpenCodeDriver` 与 `ClaudeCodeDriver` 做复现率 / 成本横向对比；
+  - 按需基于 `TargetRuntime` 协议与语言 `SKILL.md` 扩展 Python / Go / Java；
+  - 遇到复杂跨过程分析或二进制目标时，按需给探索容器挂载 CodeQL / Ghidra MCP 工具。
