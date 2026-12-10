@@ -13,6 +13,7 @@ dependencies = []
 
 [project.scripts]
 repro = "cve_repro.cli:main"
+repro-tool = "cve_repro.tool_cli:main"
 
 [dependency-groups]
 dev = [

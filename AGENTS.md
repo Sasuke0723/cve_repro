@@ -28,16 +28,18 @@
 
 ## 3. 当前代码状态
 
-已完成 **Phase 0**（底座与契约骨架）：
+已完成 **Phase 0**（底座与契约骨架）及 **Phase 1（含 Docker 集成测试与 Oniguruma `CVE-2019-13224` 标杆 M1 实测验收）**：
 - [src/cve_repro/jsonutil.py](src/cve_repro/jsonutil.py)：严格 JSON 解析（拒重复键与 NaN/Infinity）、规范化哈希、路径穿越与符号链接安全校验；
 - [src/cve_repro/git_bundle.py](src/cve_repro/git_bundle.py)：禁用 hooks / 外部 diff / 仅 `file` 协议的受限 Git 封装，含 `export_tree`（不走 `git archive`）、`write_exported_tree` 与 `diff`；
 - [src/cve_repro/candidate.py](src/cve_repro/candidate.py)：Stage 1 -> Stage 2 唯一交接契约 `CandidateBundle`（`candidate.json` 解析、Debian `apt_packages` 校验、防泄露 env 过滤、文件存在性与摘要/符号链接 fail-closed 检查）；
-- [src/cve_repro/verify/asan.py](src/cve_repro/verify/asan.py)：ASan 诊断签名、栈帧提取与防伪造相对路径前缀匹配；
-- [src/cve_repro/cli.py](src/cve_repro/cli.py)：`repro validate-candidate <dir>` CLI 入口；
+- [src/cve_repro/intake/intake.py](src/cve_repro/intake/intake.py)：Step 0 考题固化（`create_intake`、`load_intake_bundle`），生成并校验 `repo.bundle`、`fix.patch`、`advisory.json`、`intake.json`；
+- [src/cve_repro/discover/driver.py](src/cve_repro/discover/driver.py) 与 [src/cve_repro/discover/claude_code.py](src/cve_repro/discover/claude_code.py)：`AgentDriver` 协议、`ClaudeCodeDriver` 探索容器编排（注入 `CLAUDE.md`/`SKILL.md` 及 `repro`/`repro-tool`）与 Claude Code 原生 JSON 账单提取 `agent_audit.json`；
+- [src/cve_repro/verify/](src/cve_repro/verify/)：`asan.py`、`compile_flags.py`（`compile_commands.json` / `cc-shim.log` 有序归一化与双版本等价校验）、`anti_cheat.py`（静态扫描与崩溃栈归因）、`oracles.py`、`verdict.py`（§5.5 八级六次回放判定）、`sandbox.py`（§5.1 断网/非 root/只读根/固定 seccomp/16 MiB 流式采集 + §5.2 `apt_packages` 缓存镜像）、`bundle.py`（§3.4 离线证据包写入与 `verify-bundle` 摘要/语义双校验）、`verifier.py`；
+- [src/cve_repro/cli.py](src/cve_repro/cli.py) 与 [src/cve_repro/tool_cli.py](src/cve_repro/tool_cli.py)：`repro {intake,discover,validate-candidate,verify,verify-bundle,run}` 与 `repro-tool check`；
 - [docker/explore.Dockerfile](docker/explore.Dockerfile)、[docker/verify-c.Dockerfile](docker/verify-c.Dockerfile)、[docker/seccomp-default.json](docker/seccomp-default.json)；
 - [skills/c-cpp-repro/CLAUDE.md](skills/c-cpp-repro/CLAUDE.md) 与 [skills/c-cpp-repro/SKILL.md](skills/c-cpp-repro/SKILL.md)。
 
-**下一步任务**：从 [docs/plan.md](docs/plan.md) 的 **Phase 1** 开始推进（`intake` → `ClaudeCodeDriver` → Stage 2 轻量 `verify` 与 `verify-bundle` → `repro-tool check` → 跑通 Oniguruma `CVE-2019-13224` 端到端闭环）。
+**下一步任务**：进入 [docs/plan.md](docs/plan.md) 的 **Phase 2**（完善 `L1/L2/L3` 入口、补全 `ubsan`/`tsan`/`crash`/`timeout_diff` 插件化 Oracle、`llvm-cov` 覆盖率探针 + Stage 2 断网 libFuzzer 接力、以及仅传 `--cve` 的 OSV/GHSA/NVD 自动解析）。
 
 ## 4. 本地开发与验证命令
 

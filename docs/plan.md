@@ -191,25 +191,26 @@ Stage 2 所有构建、fuzz 与回放容器必须强制以下参数（且退出�
 
 ---
 
-### Phase 1：垂直打通「Claude Code 探索 → 无数据库轻量验真」标杆 M1（3–4 天）
+### Phase 1：垂直打通「Claude Code 探索 → 无数据库轻量验真」标杆 M1（已完成）
 **目标**：最短路径把 **Oniguruma（`CVE-2019-13224`，`https://github.com/kkos/oniguruma`）** 端到端全自动跑通并产出可离线校验的 `REPRODUCED` 证据包。
 
-- [ ] **最小 `intake` 模块（`src/cve_repro/intake/`）**：
+- [x] **最小 `intake` 模块（`src/cve_repro/intake/`）**：
   - 支持 `repro intake --cve CVE-... --repo URL --fix-commit SHA [--vuln-commit SHA] --out DIR`（未指定 `--vuln-commit` 时默认 `fix^`）；
-  - 浅克隆或拉取对应提交打包为只读 `repo.bundle`，导出 `fix.patch`，写入 `advisory.json`（支持 `--advisory-file` 或最小结构化元数据）和 `intake.json`。
-- [ ] **Stage 1 `ClaudeCodeDriver`（`src/cve_repro/discover/`）**：
+  - 拉取对应提交打包为只读 `repo.bundle`，导出 `fix.patch`，写入 `advisory.json`（支持 `--advisory-file` 或最小结构化元数据）和 `intake.json`。
+- [x] **Stage 1 `ClaudeCodeDriver`（`src/cve_repro/discover/`）**：
   - 定义极薄 `AgentDriver` 协议并实现 `ClaudeCodeDriver`；
   - 启动一次性探索容器，挂载只读 `intake/`、可写双版本工作树、注入 `CLAUDE.md` 与 `SKILL.md`；
-  - 以 `claude -p ... --output-format json --max-turns --max-budget-usd --permission-mode bypassPermissions` 执行，结束后解析原生 JSON 账单落盘 `agent_audit.json`；
+  - 以 `claude -p ... --output-format json --max-turns --max-budget-usd --permission-mode bypassPermissions` 执行，结束后解析原生 JSON 账单落盘 `agent_audit.json` 并归档逐轮 `session.jsonl`；
   - 接入 `repro discover` 子命令。
-- [ ] **Stage 2 轻量确定性验真器（`src/cve_repro/verify/`）**：
-  - `sandbox.py`：按 §5.1 规格实现断网/非 root/只读根/固定 seccomp/资源上限容器构建与流式回放；
+- [x] **Stage 2 轻量确定性验真器（`src/cve_repro/verify/`）**：
+  - `sandbox.py`：按 §5.1 规格实现断网/非 root/只读根/固定 seccomp/资源上限容器构建与流式回放，并支持 §5.2 `apt_packages` 本地依赖层缓存；
+  - `compile_flags.py`：按 §5.3 实现 `compile_commands.json` / `cc-shim.log` 提取、有序归一化与双版本等价核对；
   - `anti_cheat.py`：按 §5.4 规格实现 `harness.*` 静态防作弊扫描与崩溃栈归因校验；
   - `oracles.py` + `verdict.py`：先打通 `asan` Oracle 与 §5.5 六次回放确定性判定；
   - `verifier.py` + `bundle.py`：编排纯净源码导出 → 双版本重编 → 编译参数等价校验 → 六次回放 → 写出 §3.4 轻量离线证据包与 `repro verify-bundle` 离线校验器；
   - 接入 `repro verify`、`repro verify-bundle` 与串联三段的 `repro run`。
-- [ ] **外挂自检命令 `repro-tool check`**：复用 Stage 2 校验逻辑，让探索容器内的 Claude Code 交卷前一键自检并拿到精准失败信息。
-- [ ] **跑通标杆 M1**：对 Oniguruma `CVE-2019-13224` 执行 `repro run`，全自动达成 `verdict=REPRODUCED`，`repro verify-bundle` 离线通过，且 `agent_audit.json` 含真实模型、耗时与费用记录。
+- [x] **外挂自检命令 `repro-tool check`**：复用 Stage 2 校验逻辑，让探索容器内的 Claude Code 交卷前一键自检并拿到精准失败信息。
+- [x] **跑通标杆 M1**：已对 Oniguruma `CVE-2019-13224` 完成实测闭环，全自动达成 `verdict=REPRODUCED`（归因 `src/regext.c:77` `conv_swap4bytes`，双版本编译严格等价、六次回放全通过），`repro verify-bundle` 离线 32 文件校验通过且 1 字节篡改检测生效，`agent_audit.json` 含真实模型/耗时/费用记录，退出后容器零残留。
 
 **Phase 1 完成标准（DoD）**：
 - `repro run` 单命令全自动跑通 Oniguruma `CVE-2019-13224`，产出 `REPRODUCED` 证据包且 `repro verify-bundle` 通过；

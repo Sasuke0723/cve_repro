@@ -44,30 +44,30 @@ Write `candidate/candidate.json` (schema version `1`) alongside all referenced
 relative files (`repo.bundle`, `fix.patch`, `advisory.json`, optional
 `harness.c`, `inputs/normal.*`, `inputs/candidate.*` or `inputs/seed_corpus/*`).
 
-Minimal valid `candidate/candidate.json` example (`mode: "fixed"`, `entry_level: "L2"`):
+Minimal valid `candidate/candidate.json` example (`mode: "fixed"`, `entry_level: "L2"` — replace placeholder values with the real target's commits, digests, build commands, and observed ASan signature):
 
 ```json
 {
   "schema_version": 1,
-  "cve_id": "CVE-2019-13224",
-  "case_id": "oniguruma-cve-2019-13224",
+  "cve_id": "CVE-2024-00001",
+  "case_id": "example-lib-cve-2024-00001",
   "mode": "fixed",
   "runtime": "c",
   "entry_level": "L2",
   "repository": {
-    "origin": "https://github.com/kkos/oniguruma",
+    "origin": "https://github.com/example/example-lib",
     "bundle": "repo.bundle",
     "bundle_digest": "sha256:<64-hex>",
     "vulnerable_commit": "<40-hex>",
     "fixed_commit": "<40-hex>",
     "patch": "fix.patch",
     "patch_digest": "sha256:<64-hex>",
-    "source_path": "src/regparse.c"
+    "source_path": "src/parser.c"
   },
   "advisory": {
     "path": "advisory.json",
     "digest": "sha256:<64-hex>",
-    "source_url": "https://osv.dev/vulnerability/CVE-2019-13224",
+    "source_url": "https://osv.dev/vulnerability/CVE-2024-00001",
     "license": "CC-BY-4.0",
     "permitted_uses": ["reproduction"]
   },
@@ -78,8 +78,29 @@ Minimal valid `candidate/candidate.json` example (`mode: "fixed"`, `entry_level:
   "build_spec": {
     "kind": "cmake",
     "source_tree": true,
-    "configure": ["cmake", "-S", ".", "-B", "build", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
-    "build": ["cmake", "--build", "build"],
+    "configure": [
+      "cmake",
+      "-S",
+      ".",
+      "-B",
+      "build",
+      "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+      "-DBUILD_SHARED_LIBS=OFF",
+      "-DCMAKE_C_FLAGS=-fsanitize=address -g -O1 -fno-omit-frame-pointer"
+    ],
+    "build": ["cmake", "--build", "build", "-j"],
+    "install": [
+      "clang",
+      "-fsanitize=address",
+      "-g",
+      "-O1",
+      "-fno-omit-frame-pointer",
+      "harness.c",
+      "-Isrc",
+      "build/libexample.a",
+      "-o",
+      "repro_bin"
+    ],
     "env": {"CC": "clang"},
     "outputs": ["repro_bin"],
     "declared_compile_flags": ["-fsanitize=address", "-g", "-O1", "-fno-omit-frame-pointer"]
@@ -96,12 +117,16 @@ Minimal valid `candidate/candidate.json` example (`mode: "fixed"`, `entry_level:
     "kind": "asan",
     "expected_signature": {
       "error": "heap-use-after-free",
-      "function": "onig_new_deluxe",
-      "source": "src/regparse.c"
+      "function": "parse_input",
+      "source": "src/parser.c"
     }
   }
 }
 ```
+
+Execution notes for Stage 2:
+- Stage 2 copies `entry.harness` (if specified) into the pristine source root `/work/src/<entry.harness>` (it must not overwrite any file in the repository) and executes `configure` (if `cmake`), `build`, and `install` (if provided) with CWD `/work/src`.
+- During replay, unless `entry.command_template` is specified, Stage 2 runs `["/work/src/<target_binary>", "/work/input"]` while also providing the input file bytes on `stdin`, with `ASAN_OPTIONS=exitcode=86:abort_on_error=0:detect_leaks=0:symbolize=1:print_stacktrace=1`.
 
 For `mode: "guided"`, replace `inputs.candidate` with a non-empty
 `"seed_corpus": ["inputs/seed_0.bin", ...]` and optional
@@ -110,5 +135,5 @@ For `mode: "guided"`, replace `inputs.candidate` with a non-empty
 Before finishing:
 1. Ensure all paths in `candidate.json` are relative, contain no symlinks, and
    all declared SHA-256 digests match the files on disk.
-2. Run `repro validate-candidate candidate` (and `repro-tool check candidate`
-   when available) and fix any reported issues.
+2. Run `repro validate-candidate /candidate` and `repro-tool check /candidate`
+   and fix any reported issues until `repro-tool check` reports `REPRODUCED`.
