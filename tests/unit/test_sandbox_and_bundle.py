@@ -466,7 +466,7 @@ def test_cli_run_end_to_end_orchestration(tmp_path: Path, capsys, monkeypatch):
     def fake_verify(cand_dir: Path, out_dir: Path, *, config=None):
         return orig_verify(cand_dir, out_dir, config=config, backend=fake_backend)
 
-    monkeypatch.setattr("cve_repro.cli.ClaudeCodeDriver.run", fake_driver_run)
+    monkeypatch.setattr("cve_repro.discover.claude_code.ClaudeCodeDriver.run", fake_driver_run)
     monkeypatch.setattr("cve_repro.cli.verify_candidate", fake_verify)
 
     rc = cli.main(

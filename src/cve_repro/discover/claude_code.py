@@ -287,6 +287,11 @@ def build_claude_docker_cmd(
         argv.extend(
             ["-v", f"{staged_claude_json.resolve()}:/home/explorer/.claude.json:rw"]
         )
+    if config.mcp_config is not None:
+        mcp_path = Path(config.mcp_config).resolve()
+        if not mcp_path.is_file():
+            raise FileNotFoundError(f"MCP config file not found: {mcp_path}")
+        argv.extend(["-v", f"{mcp_path}:/work/.mcp.json:ro"])
 
     argv.extend(
         [
@@ -321,6 +326,8 @@ def build_claude_docker_cmd(
     )
     if config.model:
         argv.extend(["--model", config.model])
+    if config.mcp_config is not None:
+        argv.extend(["--mcp-config", "/work/.mcp.json"])
     return argv
 
 

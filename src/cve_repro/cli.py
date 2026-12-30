@@ -8,9 +8,20 @@ from pathlib import Path
 import sys
 import tempfile
 
-from cve_repro import __version__
+from cve_repro import __version__, jsonutil
 from cve_repro.candidate import CandidateBundleError, load_candidate_bundle
-from cve_repro.discover import ClaudeCodeDriver, DEFAULT_EXPLORE_IMAGE, ExploreConfig
+from cve_repro.discover import (
+    DEFAULT_EXPLORE_IMAGE,
+    ExploreConfig,
+    get_driver,
+    list_drivers,
+)
+from cve_repro.eval import (
+    BenchmarkError,
+    EvalConfig,
+    compare_eval_summaries,
+    run_benchmark_eval,
+)
 from cve_repro.intake import IntakeError, ResolutionError, create_intake
 from cve_repro.verify import (
     DEFAULT_VERIFY_IMAGE,
@@ -72,9 +83,10 @@ def _cmd_discover(args: argparse.Namespace) -> int:
         offline_explore=args.offline_explore,
         model=args.model,
         skill_dir=args.skill_dir,
+        mcp_config=args.mcp_config,
     )
-    driver = ClaudeCodeDriver()
     try:
+        driver = get_driver(args.driver)
         if args.work_dir is not None:
             result = driver.run(args.intake_dir, args.work_dir, args.out, config)
         else:
@@ -165,7 +177,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             advisory_url=args.advisory_url,
         )
     except IntakeError as error:
-        payload: dict[str, object] = {"ok": False, "stage": "intake", "error": str(error)}
+        payload: dict[str, object] = {
+            "ok": False,
+            "stage": "intake",
+            "error": str(error),
+        }
         cause = error.__cause__
         if isinstance(cause, ResolutionError):
             if cause.candidates:
@@ -183,9 +199,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         offline_explore=args.offline_explore,
         model=args.model,
         skill_dir=args.skill_dir,
+        mcp_config=args.mcp_config,
     )
-    driver = ClaudeCodeDriver()
     try:
+        driver = get_driver(args.driver)
         with tempfile.TemporaryDirectory(prefix="cve-repro-run-work-") as tmp:
             explore_result = driver.run(
                 intake_dir, Path(tmp) / "work", candidate_dir, explore_config
@@ -243,6 +260,63 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    explore_config = ExploreConfig(
+        image=args.explore_image,
+        max_turns=args.max_turns,
+        max_budget_usd=args.max_budget_usd,
+        timeout_seconds=args.timeout,
+        offline_explore=args.offline_explore,
+        model=args.model,
+        skill_dir=args.skill_dir,
+        mcp_config=args.mcp_config,
+    )
+    verify_config = VerifyConfig(
+        base_image=args.verify_image,
+        seccomp_path=args.seccomp,
+        build_timeout_seconds=args.build_timeout,
+        replay_timeout_seconds=args.replay_timeout,
+    )
+    eval_config = EvalConfig(
+        eval_mode=args.mode,
+        driver_name=args.driver,
+        explore_config=explore_config,
+        verify_config=verify_config,
+        strict_auto_resolve=args.strict_auto_resolve,
+        probe_coverage_on_miss=not args.no_coverage_probe,
+        resume=args.resume,
+        case_filter=tuple(args.case or ()),
+        limit=args.limit,
+    )
+    try:
+        summary, _results = run_benchmark_eval(
+            args.benchmark, args.out, config=eval_config
+        )
+    except (BenchmarkError, ValueError, OSError) as error:
+        _print_json({"ok": False, "error": str(error)})
+        return 2
+
+    output: dict[str, object] = {
+        "ok": True,
+        "out_dir": str(Path(args.out).resolve()),
+        "summary_path": str((Path(args.out) / "summary.json").resolve()),
+        "report_path": str((Path(args.out) / "report.md").resolve()),
+        "summary": summary,
+    }
+    if args.compare is not None:
+        try:
+            baseline = jsonutil.loads_strict(Path(args.compare).read_bytes())
+            if not isinstance(baseline, dict):
+                raise ValueError("baseline summary.json must be a JSON object")
+            output["comparison"] = compare_eval_summaries(baseline, summary)
+        except (jsonutil.StrictJsonError, ValueError, OSError) as error:
+            _print_json({"ok": False, "error": f"compare failed: {error}"})
+            return 2
+
+    _print_json(output)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="repro",
@@ -290,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     # discover
     disc_p = sub.add_parser(
         "discover",
-        help="Run Stage 1 Claude Code exploration inside a disposable container",
+        help="Run Stage 1 exploration inside a disposable container",
     )
     disc_p.add_argument("intake_dir", type=Path)
     disc_p.add_argument("--out", type=Path, required=True, help="Output candidate dir")
@@ -300,6 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional persistent exploration work dir (default: disposable temp dir)",
     )
+    disc_p.add_argument("--driver", choices=list_drivers(), default="claude-code")
     disc_p.add_argument("--explore-image", default=DEFAULT_EXPLORE_IMAGE)
     disc_p.add_argument("--max-turns", type=int, default=60)
     disc_p.add_argument("--max-budget-usd", type=float, default=5.0)
@@ -307,6 +382,12 @@ def build_parser() -> argparse.ArgumentParser:
     disc_p.add_argument("--offline-explore", action="store_true")
     disc_p.add_argument("--model", default=None)
     disc_p.add_argument("--skill-dir", type=Path, default=None)
+    disc_p.add_argument(
+        "--mcp-config",
+        type=Path,
+        default=None,
+        help="Optional MCP servers JSON config mounted read-only into Stage 1 container",
+    )
     disc_p.set_defaults(func=_cmd_discover)
 
     # validate-candidate
@@ -351,6 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--advisory-file", type=Path, default=None)
     run_p.add_argument("--advisory-url", default=None)
     run_p.add_argument("--out", type=Path, required=True, help="Run output directory")
+    run_p.add_argument("--driver", choices=list_drivers(), default="claude-code")
     run_p.add_argument("--explore-image", default=DEFAULT_EXPLORE_IMAGE)
     run_p.add_argument("--verify-image", default=DEFAULT_VERIFY_IMAGE)
     run_p.add_argument("--seccomp", type=Path, default=None)
@@ -360,9 +442,71 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--offline-explore", action="store_true")
     run_p.add_argument("--model", default=None)
     run_p.add_argument("--skill-dir", type=Path, default=None)
+    run_p.add_argument("--mcp-config", type=Path, default=None)
     run_p.add_argument("--build-timeout", type=float, default=300.0)
     run_p.add_argument("--replay-timeout", type=float, default=30.0)
     run_p.set_defaults(func=_cmd_run)
+
+    # eval
+    eval_p = sub.add_parser(
+        "eval",
+        help="Batch-evaluate a benchmark JSON suite and emit 7-stage funnel reports",
+    )
+    eval_p.add_argument("benchmark", type=Path, help="Path to benchmark.json")
+    eval_p.add_argument("--out", type=Path, required=True, help="Eval output directory")
+    eval_p.add_argument(
+        "--mode",
+        choices=("full", "intake-only"),
+        default="full",
+        help="full (intake -> discover -> verify) or intake-only (resolve + intake dry run)",
+    )
+    eval_p.add_argument("--driver", choices=list_drivers(), default="claude-code")
+    eval_p.add_argument("--explore-image", default=DEFAULT_EXPLORE_IMAGE)
+    eval_p.add_argument("--verify-image", default=DEFAULT_VERIFY_IMAGE)
+    eval_p.add_argument("--seccomp", type=Path, default=None)
+    eval_p.add_argument("--max-turns", type=int, default=60)
+    eval_p.add_argument("--max-budget-usd", type=float, default=5.0)
+    eval_p.add_argument("--timeout", type=int, default=900)
+    eval_p.add_argument("--offline-explore", action="store_true")
+    eval_p.add_argument("--model", default=None)
+    eval_p.add_argument("--skill-dir", type=Path, default=None)
+    eval_p.add_argument("--mcp-config", type=Path, default=None)
+    eval_p.add_argument("--build-timeout", type=float, default=300.0)
+    eval_p.add_argument("--replay-timeout", type=float, default=30.0)
+    eval_p.add_argument(
+        "--strict-auto-resolve",
+        action="store_true",
+        help="Fail a case immediately if --cve alone cannot auto-resolve without benchmark fallbacks",
+    )
+    eval_p.add_argument(
+        "--no-coverage-probe",
+        action="store_true",
+        help="Skip llvm-cov probe on runnable non-reproduced cases",
+    )
+    eval_p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from existing <out>/results.jsonl and skip already-evaluated cases",
+    )
+    eval_p.add_argument(
+        "--case",
+        action="append",
+        default=None,
+        help="Filter to specific case_id or CVE ID (repeatable)",
+    )
+    eval_p.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Evaluate only the first N selected cases",
+    )
+    eval_p.add_argument(
+        "--compare",
+        type=Path,
+        default=None,
+        help="Optional baseline summary.json path for side-by-side funnel & cost comparison",
+    )
+    eval_p.set_defaults(func=_cmd_eval)
 
     return parser
 

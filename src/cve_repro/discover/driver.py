@@ -1,4 +1,4 @@
-"""Thin ``AgentDriver`` protocol for Stage 1 CVE exploration (§4)."""
+"""Thin ``AgentDriver`` protocol and registry for Stage 1 CVE exploration (§4 & §6)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ class ExploreConfig:
     offline_explore: bool = False
     model: str | None = None
     skill_dir: Path | None = None
+    mcp_config: Path | None = None
     memory: str = "4g"
     cpus: str = "2"
     pids_limit: int = 512
@@ -52,7 +53,7 @@ class ExploreResult:
 
 
 class AgentDriver(Protocol):
-    """Minimal Stage 1 exploration engine contract (Claude Code, future OpenCode, etc.)."""
+    """Minimal Stage 1 exploration engine contract (Claude Code, OpenCode, etc.)."""
 
     name: str
 
@@ -63,3 +64,23 @@ class AgentDriver(Protocol):
         out_dir: Path,
         config: ExploreConfig,
     ) -> ExploreResult: ...
+
+
+def list_drivers() -> tuple[str, ...]:
+    """Return all built-in Stage 1 exploration driver names."""
+    return ("claude-code", "opencode")
+
+
+def get_driver(name: str) -> AgentDriver:
+    """Instantiate a Stage 1 ``AgentDriver`` by registry name."""
+    if name == "claude-code":
+        from cve_repro.discover.claude_code import ClaudeCodeDriver
+
+        return ClaudeCodeDriver()
+    if name == "opencode":
+        from cve_repro.discover.opencode import OpenCodeDriver
+
+        return OpenCodeDriver()
+    raise ValueError(
+        f"unknown exploration driver {name!r}; expected one of {', '.join(list_drivers())}"
+    )

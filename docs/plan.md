@@ -246,13 +246,13 @@ Stage 2 所有构建、fuzz 与回放容器必须强制以下参数（且退出�
 
 ---
 
-### Phase 3：真实 CVE 评测集驱动迭代与多语言/多引擎扩展（持续）
+### Phase 3：真实 CVE 评测集驱动迭代与多语言/多引擎扩展（核心底座已完成，持续迭代）
 **目标**：用量化漏斗替代主观体感，按真实瓶颈持续提升复现率、降低单次成本。
 
-- [ ] **建立 15–30 个真实 C/C++ CVE 评测集**（从 OSS-Fuzz / ARVO / 经典开源项目分层抽样：覆盖 CMake/Make/Autotools/Meson、L1/L2/L3、ASan/UBSan/Assertion/DoS）。
-- [ ] **实现 `repro eval` 漏斗评测报告**：
-  > `CVE 自动解析率` → `材料准备率` → `双版本构建成功率` → `入口可运行率` → `补丁函数到达率` → `反作弊通过率` → `最终确定性复现率（REPRODUCED）` + 平均耗时 / 美元成本 + 失败归因分布。
-- [ ] **按需横向扩展**：
-  - 按需实现 `OpenCodeDriver` 与 `ClaudeCodeDriver` 做复现率 / 成本横向对比；
-  - 按需基于 `TargetRuntime` 协议与语言 `SKILL.md` 扩展 Python / Go / Java；
-  - 遇到复杂跨过程分析或二进制目标时，按需给探索容器挂载 CodeQL / Ghidra MCP 工具。
+- [x] **建立 15–30 个真实 C/C++ CVE 评测集**（[benchmarks/c-cpp-20.json](../benchmarks/c-cpp-20.json)：20 个经真实 OSV/上游提交校验的开源 C/C++ CVE，分层覆盖 CMake/Make/Autotools/Meson、L1/L2/L3、ASan/UBSan/Assertion/DoS）。
+- [x] **实现 `repro eval` 漏斗评测报告**（`src/cve_repro/eval/`：支持 `--mode {full,intake-only}`、`--resume` 零数据库 `results.jsonl` 断点续跑、`--case`/`--limit` 过滤、`--compare` A/B 横向对比及 `summary.json` / `report.md` 输出）：
+  > `CVE 自动解析率` → `材料准备率` → `双版本构建成功率` → `入口可运行率` → `补丁函数到达率` → `反作弊通过率` → `最终确定性复现率（REPRODUCED）` + 平均耗时 / 美元成本 + 失败归因分布 + 按构建系统/入口级别/Oracle 分层统计。
+- [x] **按需横向扩展接口落地**：
+  - 实现 `OpenCodeDriver`（`src/cve_repro/discover/opencode.py`）与统一驱动注册表（`--driver {claude-code,opencode}`），可直接配合 `repro eval --compare` 做复现率 / 成本横向对比；
+  - 落地 `TargetRuntime` 协议与注册表（`src/cve_repro/runtime.py`，默认注册 `CTargetRuntime`），预留 Python / Go / Java 运行时与语言 `SKILL.md` 低成本接入点；
+  - 在 `ExploreConfig` / CLI 接入可选只读 `--mcp-config PATH`，支持按需向探索容器挂载 CodeQL / Ghidra MCP 工具。

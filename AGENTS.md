@@ -28,18 +28,21 @@
 
 ## 3. 当前代码状态
 
-已完成 **Phase 0**（底座与契约骨架）、**Phase 1**（含 Oniguruma `CVE-2019-13224` 标杆 M1 实测验收）及 **Phase 2 五大核心能力实现与 Docker 集成验证**：
+已完成 **Phase 0**（底座与契约骨架）、**Phase 1**（含 Oniguruma `CVE-2019-13224` 标杆 M1 实测验收）、**Phase 2**（五大核心能力与 `libexpat` `CVE-2022-23852` 标杆 M2 全自动验收）及 **Phase 3**（20-CVE 分层评测集、`repro eval` 七阶段漏斗评测与多引擎/运行时扩展点）：
 - [src/cve_repro/jsonutil.py](src/cve_repro/jsonutil.py)：严格 JSON 解析（拒重复键与 NaN/Infinity）、规范化哈希、路径穿越与符号链接安全校验；
 - [src/cve_repro/git_bundle.py](src/cve_repro/git_bundle.py)：禁用 hooks / 外部 diff / 仅 `file` 协议的受限 Git 封装，含 `export_tree`（支持 `resolve_internal_symlinks` 安全物化仓库内相对软链接并拒越界软链接）、`write_exported_tree` 与 `diff`；
 - [src/cve_repro/candidate.py](src/cve_repro/candidate.py)：Stage 1 -> Stage 2 唯一交接契约 `CandidateBundle`（含 `apt_packages`、`ASAN/UBSAN/TSAN_OPTIONS` 防覆盖、`timeout_diff` `max_fixed_seconds` 等校验）；
-- [src/cve_repro/intake/](src/cve_repro/intake/)：`intake.py`（`create_intake`、`load_intake_bundle`）与 `resolver.py`（OSV → GHSA → CVEListV5 → NVD 自动解析、PR 回溯、SSRF 防护与 fail-closed 歧义兜底）；
-- [src/cve_repro/discover/](src/cve_repro/discover/)：`driver.py` 与 `claude_code.py`（`AgentDriver`、`ClaudeCodeDriver`、`settings.json` 凭据安全隔离、逐轮 `session.jsonl` 归档与原生账单提取）；
+- [src/cve_repro/runtime.py](src/cve_repro/runtime.py)：极简 `TargetRuntime` 协议与注册表（默认注册 `CTargetRuntime`，预留 Python / Go / Java 扩展边界）；
+- [src/cve_repro/intake/](src/cve_repro/intake/)：`intake.py`（`create_intake`、`load_intake_bundle`）与 `resolver.py`（OSV → GHSA → CVEListV5 → NVD 自动解析、PR 回溯、精确 `FIX` 优先于发版 tag、SSRF 防护与 fail-closed 歧义兜底）；
+- [src/cve_repro/discover/](src/cve_repro/discover/)：`driver.py`（`AgentDriver` 协议、驱动注册表与 `--mcp-config` 挂载）、`claude_code.py`（`ClaudeCodeDriver`、`settings.json` 凭据安全隔离、逐轮 `session.jsonl` 归档）与 `opencode.py`（`OpenCodeDriver`）；
 - [src/cve_repro/verify/](src/cve_repro/verify/)：`asan.py`、`compile_flags.py`、`anti_cheat.py`、`oracles.py`（全量 `asan`/`ubsan`/`tsan`/`crash`/`timeout_diff`）、`verdict.py`、`sandbox.py`（§5.1 隔离沙箱 + §5.2 `apt_packages` 本地镜像层缓存）、`coverage.py`（`llvm-cov` 路径到达探针）、`fuzz.py`（Stage 2 断网 libFuzzer 接力）、`bundle.py`、`verifier.py`（支持 `L1/L2/L3` 及 `fixed`/`guided` 模式）；
-- [src/cve_repro/cli.py](src/cve_repro/cli.py) 与 [src/cve_repro/tool_cli.py](src/cve_repro/tool_cli.py)：`repro {intake,discover,validate-candidate,verify,verify-bundle,run}`（`intake`/`run` 支持仅传 `--cve`）与 `repro-tool {check,coverage}`；
+- [src/cve_repro/eval/](src/cve_repro/eval/)：`benchmark.py`（`benchmark.json` 严格校验）、`report.py`（7 阶段漏斗统计、分层表、失败归因分布、Markdown 报告与 `--compare` A/B 对比）、`runner.py`（零数据库 `results.jsonl` 断点续跑评估器）；
+- [benchmarks/c-cpp-20.json](benchmarks/c-cpp-20.json)：20 个经真实上游提交校验的分层 C/C++ CVE 评测集；
+- [src/cve_repro/cli.py](src/cve_repro/cli.py) 与 [src/cve_repro/tool_cli.py](src/cve_repro/tool_cli.py)：`repro {intake,discover,validate-candidate,verify,verify-bundle,run,eval}`（支持 `--driver`、`--mcp-config`、`--resume`、`--compare`）与 `repro-tool {check,coverage}`；
 - [docker/explore.Dockerfile](docker/explore.Dockerfile)、[docker/verify-c.Dockerfile](docker/verify-c.Dockerfile)、[docker/seccomp-default.json](docker/seccomp-default.json)；
 - [skills/c-cpp-repro/CLAUDE.md](skills/c-cpp-repro/CLAUDE.md) 与 [skills/c-cpp-repro/SKILL.md](skills/c-cpp-repro/SKILL.md)。
 
-**下一步任务**：进入 [docs/plan.md](docs/plan.md) 的 **Phase 3**（构建 15–30 个真实 C/C++ CVE 评测集与 `repro eval` 漏斗评测报告）。
+**下一步任务**：使用 `repro eval benchmarks/c-cpp-20.json --out <eval_dir>` 跑真实批量漏斗基线，按失败归因分布持续迭代 Skill / 构建自愈与多引擎对比。
 
 ## 4. 本地开发与验证命令
 
